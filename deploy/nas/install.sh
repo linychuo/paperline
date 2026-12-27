@@ -11,6 +11,16 @@ set -eu
 cd "$(dirname "$0")"
 D=/opt/paperline
 
+# 版本信息（Release 包含 VERSION / BUILD_INFO；本地构建可能没有）。
+version=$(cat VERSION 2>/dev/null | tr -d '[:space:]' || true)
+version=${version:-unknown}
+commit=$(sed -n 's/^commit=//p' BUILD_INFO 2>/dev/null | head -n 1 || true)
+if [ -n "$commit" ]; then
+    echo "[*] paperline $version (commit $commit)"
+else
+    echo "[*] paperline $version"
+fi
+
 # 部署包必须包含二进制与 libpdfium.so（见 deploy/nas/README.md）。
 for f in paperline img2raster pdf2raster canonij lib/libpdfium.so; do
     if [ ! -e "$f" ]; then
@@ -111,6 +121,10 @@ if ! systemctl restart paperline; then
     exit 1
 fi
 
-echo "[+] 完成。检查："
+echo "[+] paperline $version 安装完成。"
+echo "    查看版本：paperline --version"
+echo "    查看日志：journalctl -u paperline -e"
+echo
+echo "[*] 检查："
 systemctl --no-pager status paperline | head -8 || true
 ss -ltn | grep 1631 || echo "1631 未监听"

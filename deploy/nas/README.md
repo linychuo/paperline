@@ -44,11 +44,13 @@ finds none (or the package has no `bjnp`) it writes the template and you edit
 `device_uri` manually. Set `PAPERLINE_PRINTER_IP=<ip>` to skip discovery.
 An existing `/etc/paperline/paperline.toml` is kept, never overwritten.
 
-Check the installed version:
+## Version
 
-```sh
-paperline --version
-```
+- Release asset filename: `paperline-<version>-<arch>.tar.gz`
+- Package files: `VERSION`, `BUILD_INFO` (version / commit / target)
+- CLI: `paperline --version`
+- Server log: `journalctl -u paperline -e` (startup line `paperline <version> starting`)
+- Web UI: the version is shown in the top bar
 
 ## Other printers
 
@@ -117,11 +119,13 @@ sha256sum -c SHA256SUMS
 编辑 `device_uri`。可用 `PAPERLINE_PRINTER_IP=<ip>` 跳过探测。已存在的
 `/etc/paperline/paperline.toml` 会保留，不会被覆盖。
 
-查看已安装版本：
+## 版本
 
-```sh
-paperline --version
-```
+- Release 文件名：`paperline-<version>-<arch>.tar.gz`
+- 安装包内：`VERSION`、`BUILD_INFO`（版本 / commit / target）
+- 命令：`paperline --version`
+- 启动日志：`journalctl -u paperline -e`（启动行 `paperline <version> starting`）
+- Web 界面：页面顶部显示版本
 
 ## 其他打印机
 

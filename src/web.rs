@@ -495,6 +495,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
         .replace("{{total}}", &all.len().to_string())
         .replace("{{pending}}", &pending.to_string())
         .replace("{{ts_js}}", TS_JS)
+        .replace("{{version}}", env!("CARGO_PKG_VERSION"))
         .replace("{{flash}}", &flash_html)
 }
 

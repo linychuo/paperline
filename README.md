@@ -95,6 +95,16 @@ git push origin v0.1.1
 The Release workflow builds the aarch64/x86_64 packages and creates the
 GitHub Release automatically.
 
+## Version
+
+You can see the installed version in several places:
+
+- Release asset filename: `paperline-v0.2.1-aarch64.tar.gz`
+- Package files: `VERSION` and `BUILD_INFO` (version, commit, target)
+- CLI: `paperline --version`
+- Server log: `journalctl -u paperline -e` (startup line `paperline 0.2.1 starting`)
+- Web UI: the version is shown in the top bar
+
 ## Documentation
 
 - `docs/部署.md` — **NAS/arm64 deployment (start here)**

@@ -85,6 +85,16 @@ git push origin v0.1.1
 
 Release workflow 会构建 aarch64 / x86_64 安装包并自动创建 GitHub Release。
 
+## 版本
+
+安装后可以从这些地方确认版本：
+
+- Release 文件名：`paperline-v0.2.1-aarch64.tar.gz`
+- 安装包内：`VERSION`、`BUILD_INFO`（版本 / commit / target）
+- 命令：`paperline --version`
+- 启动日志：`journalctl -u paperline -e`（启动行 `paperline 0.2.1 starting`）
+- Web 界面：页面顶部显示版本
+
 ## 文档
 
 - `docs/部署.md` —— **NAS/arm64 部署（先看）**

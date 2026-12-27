@@ -170,6 +170,7 @@ pub fn run() {
     match cmd.as_str() {
         "check-config" => {
             println!("configuration OK");
+            println!("  version: {}", env!("CARGO_PKG_VERSION"));
             println!("  listen:  {:?}", cfg.listen);
             println!("  spool:   {}", cfg.spool_dir.display());
             println!("  printers: {}", cfg.printers.len());
@@ -182,6 +183,7 @@ pub fn run() {
         }
         _ => {
             println!("paperline: config dir {}", config_dir.display());
+            println!("paperline {} starting", env!("CARGO_PKG_VERSION"));
             for p in &cfg.printers {
                 println!("  printer {} -> {:?}", p.name, p.device_uri);
             }
