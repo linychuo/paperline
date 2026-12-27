@@ -59,17 +59,6 @@ pub fn state_label(s: JobState) -> &'static str {
     }
 }
 
-/// Web 页面用的中英状态标签。
-pub fn state_label_web(s: JobState) -> &'static str {
-    match s {
-        JobState::Pending => "排队中 / Pending",
-        JobState::Processing => "打印中 / Printing",
-        JobState::Completed => "完成 / Completed",
-        JobState::Canceled => "已取消 / Canceled",
-        JobState::Aborted => "失败 / Failed",
-    }
-}
-
 /// 把 UNIX 秒格式化为可读 UTC 时间（`YYYY-MM-DD HH:MM:SS`）。
 ///
 /// 手写公历换算，避免引入 `chrono`/`time` 依赖。

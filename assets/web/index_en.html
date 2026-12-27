@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>paperline</title>
+<style>{{style}}</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="topbar">
+    <h1>paperline</h1>
+    <span class="sub">Print server</span>
+    <span class="version">v{{version}}</span>
+    {{lang_select}}
+  </div>
+
+  {{flash}}
+
+  <div class="card">
+    <h2>Print</h2>
+    <form method="post" action="/print" enctype="multipart/form-data">
+      <label>Printer <select name="printer">{{printers}}</select></label>
+      <label>File <input type="file" name="file" required></label>
+      <label>Job name <input type="text" name="title" placeholder="optional"></label>
+      <label>Copies <input type="number" name="copies" min="1" value="1"></label>
+      <label>Color <select name="color-mode">
+        <option value="">Auto</option>
+        <option value="color">Color</option>
+        <option value="monochrome">Mono</option>
+      </select></label>
+      <label>Media <select name="media">
+        <option value="iso_a4_210x297mm">A4</option>
+        <option value="na_letter_8.5x11in">Letter</option>
+      </select></label>
+      <label>Media type <select name="media-type">
+        <option value="">Auto</option>
+        <option value="stationery">Stationery</option>
+        <option value="photographic-glossy">Glossy</option>
+        <option value="luster">Luster</option>
+        <option value="semigloss">Semigloss</option>
+      </select></label>
+      <label>Sides <select name="sides">
+        <option value="one-sided">One-sided</option>
+        <option value="two-sided-long-edge">Two-sided long-edge</option>
+        <option value="two-sided-short-edge">Two-sided short-edge</option>
+      </select></label>
+      <button type="submit">Print</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Printers</h2>
+    <table>
+      <tr><th>Name</th><th>Info</th><th>Device</th><th>State</th><th>Accepting</th><th>Pending</th></tr>
+      {{printer_rows}}
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Jobs</h2>
+    <table>
+      <tr><th>ID</th><th>Name</th><th>Printer</th><th>State</th><th>Format</th><th>Color</th><th>Size</th><th>Submitted</th><th>Duration</th><th>Reason</th><th>Action</th></tr>
+      {{job_rows}}
+    </table>
+    <p class="muted">Total {{total}} jobs, {{pending}} pending.</p>
+  </div>
+
+</div>
+{{ts_js}}
+</body>
+</html>

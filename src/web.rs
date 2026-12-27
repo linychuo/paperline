@@ -12,7 +12,133 @@ use std::sync::{Arc, Mutex};
 use crate::config::Config;
 use crate::jobs::{JobState, JobStore};
 use crate::prefs::{Prefs, UserPref};
-use crate::util::{duration_label, epoch_to_string, escape_html, human_bytes, state_label_web};
+use crate::util::{duration_label, epoch_to_string, escape_html, human_bytes};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    fn html_lang(self) -> &'static str {
+        match self {
+            Lang::Zh => "zh-CN",
+            Lang::En => "en",
+        }
+    }
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn server_locale() -> Option<String> {
+    std::env::var("LC_ALL")
+        .ok()
+        .or_else(|| std::env::var("LC_MESSAGES").ok())
+        .or_else(|| std::env::var("LANG").ok())
+}
+
+/// 语言优先级：cookie（用户手动选择） > Accept-Language > 服务器 locale > 英文。
+fn detect_lang_with_locale(headers: &[(String, String)], locale: Option<&str>) -> Lang {
+    if let Some(cookie) = header(headers, "cookie") {
+        for part in cookie.split(';') {
+            if let Some(v) = part.trim().strip_prefix("lang=") {
+                match v.trim() {
+                    "zh" => return Lang::Zh,
+                    "en" => return Lang::En,
+                    _ => {}
+                }
+            }
+        }
+    }
+    if let Some(al) = header(headers, "accept-language") {
+        let tag = al
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if tag.starts_with("zh") {
+            return Lang::Zh;
+        }
+        if tag.starts_with("en") {
+            return Lang::En;
+        }
+    }
+    match locale {
+        Some(l) if l.to_ascii_lowercase().contains("zh") => Lang::Zh,
+        _ => Lang::En,
+    }
+}
+
+fn detect_lang(headers: &[(String, String)]) -> Lang {
+    detect_lang_with_locale(headers, server_locale().as_deref())
+}
+
+fn pick(lang: Lang, zh: &'static str, en: &'static str) -> &'static str {
+    match lang {
+        Lang::Zh => zh,
+        Lang::En => en,
+    }
+}
+
+fn state_label(s: JobState, lang: Lang) -> &'static str {
+    match s {
+        JobState::Pending => pick(lang, "排队中", "Pending"),
+        JobState::Processing => pick(lang, "打印中", "Printing"),
+        JobState::Completed => pick(lang, "完成", "Completed"),
+        JobState::Canceled => pick(lang, "已取消", "Canceled"),
+        JobState::Aborted => pick(lang, "失败", "Failed"),
+    }
+}
+
+fn color_label(options: &str, lang: Lang) -> &'static str {
+    let gray = options.contains("ColorModel=Gray") || options.contains("CNGrayscale=True");
+    let color = options.contains("ColorModel=RGB") || options.contains("CNGrayscale=False");
+    match (gray, color) {
+        (true, _) => pick(lang, "黑白", "Mono"),
+        (false, true) => pick(lang, "彩色", "Color"),
+        _ => "-",
+    }
+}
+
+fn accepting_label(v: bool, lang: Lang) -> &'static str {
+    pick(
+        lang,
+        if v { "是" } else { "否" },
+        if v { "Yes" } else { "No" },
+    )
+}
+
+fn error_cell(err: Option<&str>, lang: Lang) -> String {
+    match err {
+        Some(e) if !e.trim().is_empty() => format!(
+            "<details class=\"err\"><summary>{}</summary><code>{}</code></details>",
+            pick(lang, "查看原因", "Show reason"),
+            escape_html(e)
+        ),
+        _ => "-".to_string(),
+    }
+}
+
+fn lang_select(lang: Lang) -> String {
+    let zh = if lang == Lang::Zh { " selected" } else { "" };
+    let en = if lang == Lang::En { " selected" } else { "" };
+    format!(
+        "<select class=\"lang\" onchange=\"document.cookie='lang='+this.value+'; path=/; max-age=31536000; SameSite=Lax';location.reload()\">\
+         <option value=\"zh\"{zh}>中文</option>\
+         <option value=\"en\"{en}>English</option>\
+         </select>"
+    )
+}
 
 /// 取 URL 的 `scheme://` 之后部分。
 fn url_authority(v: &str) -> &str {
@@ -63,9 +189,10 @@ pub fn handle(
     if method == "POST" && (path == "/print" || path == "/cancel") && !csrf_ok(headers) {
         return Some((403, "text/plain", b"forbidden: bad origin\n".to_vec()));
     }
+    let lang = detect_lang(headers);
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
-            let html = render_index(cfg, jobs);
+            let html = render_index(cfg, jobs, lang);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("POST", "/print") => {
@@ -128,11 +255,11 @@ pub fn handle(
                     let (copies, options) = match attrs.to_options_for(p) {
                         Ok(v) => v,
                         Err(e) => {
-                            let html = render_index_with_flash(
-                                cfg,
-                                jobs,
-                                &format!("选项不支持 / Unsupported options: {e}"),
-                            );
+                            let msg = match lang {
+                                Lang::Zh => format!("选项不支持：{e}"),
+                                Lang::En => format!("Unsupported options: {e}"),
+                            };
+                            let html = render_index_with_flash(cfg, jobs, &msg, lang);
                             return Some((200, "text/html; charset=utf-8", html.into_bytes()));
                         }
                     };
@@ -172,16 +299,22 @@ pub fn handle(
                             if let Err(e) = snapshot.save(spool_dir) {
                                 eprintln!("paperline: 保存打印偏好失败: {e}");
                             }
-                            format!("已提交作业 / Job submitted #{id}")
+                            match lang {
+                                Lang::Zh => format!("已提交作业 #{id}"),
+                                Lang::En => format!("Job submitted #{id}"),
+                            }
                         }
-                        Err((_status, e)) => format!("无法提交：{e}"),
+                        Err((_status, e)) => match lang {
+                            Lang::Zh => format!("无法提交：{e}"),
+                            Lang::En => format!("Submission failed: {e}"),
+                        },
                     }
                 }
-                (None, _) => "未知打印机".to_string(),
-                (_, None) => "缺少文件".to_string(),
+                (None, _) => pick(lang, "未知打印机", "unknown printer").to_string(),
+                (_, None) => pick(lang, "缺少文件", "missing file").to_string(),
             };
             // 结果提示 + 回首页
-            let html = render_index_with_flash(cfg, jobs, &result);
+            let html = render_index_with_flash(cfg, jobs, &result, lang);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("POST", "/cancel") => {
@@ -208,16 +341,27 @@ pub fn handle(
                         })
                         .unwrap_or(true);
                     if !owner_ok {
-                        format!("#{id} 无法取消 / Cannot cancel (printer mismatch)")
+                        match lang {
+                            Lang::Zh => format!("#{id} 无法取消（打印机不匹配）"),
+                            Lang::En => format!("#{id} cannot be canceled (printer mismatch)"),
+                        }
                     } else if store.cancel(id) {
-                        format!("已取消作业 / Job canceled #{id}")
+                        match lang {
+                            Lang::Zh => format!("已取消作业 #{id}"),
+                            Lang::En => format!("Job canceled #{id}"),
+                        }
                     } else {
-                        format!("#{id} 无法取消 / Cannot cancel (missing or already finished)")
+                        match lang {
+                            Lang::Zh => format!("#{id} 无法取消（不存在或已完成）"),
+                            Lang::En => {
+                                format!("#{id} cannot be canceled (missing or already finished)")
+                            }
+                        }
                     }
                 }
-                None => "缺少 job-id".to_string(),
+                None => pick(lang, "缺少 job-id", "missing job-id").to_string(),
             };
-            let html = render_index_with_flash(cfg, jobs, &msg);
+            let html = render_index_with_flash(cfg, jobs, &msg, lang);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("GET", _) if path.starts_with("/strings/") => {
@@ -243,7 +387,7 @@ pub fn handle(
                 .strip_prefix("/printers/")
                 .unwrap_or("")
                 .trim_end_matches('/');
-            let html = render_printer(cfg, jobs, name);
+            let html = render_printer(cfg, jobs, name, lang);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         _ => None,
@@ -251,20 +395,27 @@ pub fn handle(
 }
 
 /// 打印机详情页（AirPrint 的 adminurl 指向 `/printers/<name>`）。
-fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
+fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str, lang: Lang) -> String {
     let head = format!(
-        "<!DOCTYPE html><html lang=\"zh\"><head><meta charset=\"utf-8\">\
+        "<!DOCTYPE html><html lang=\"{}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>打印机 / Printer {}</title><style>{}</style></head><body>",
+         <title>paperline - {}</title><style>{}</style></head><body>\
+         <div class=\"topbar\"><h1>{}</h1><span class=\"version\">v{}</span>{}</div>",
+        lang.html_lang(),
         escape_html(name),
-        INDEX_CSS
+        INDEX_CSS,
+        escape_html(name),
+        env!("CARGO_PKG_VERSION"),
+        lang_select(lang)
     );
     let p = match cfg.printers.iter().find(|p| p.name == name) {
         Some(p) => p,
         None => {
             return format!(
-                "{head}<h1>未找到打印机 / Printer not found: {}</h1><p><a href=\"/\">← 返回首页 / Back</a></p></body></html>",
-                escape_html(name)
+                "{head}<h1>{}：{}</h1><p><a href=\"/\">← {}</a></p></body></html>",
+                pick(lang, "未找到打印机", "Printer not found"),
+                escape_html(name),
+                pick(lang, "返回首页", "Back")
             );
         }
     };
@@ -272,6 +423,25 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
     let location = p.location.as_deref().unwrap_or("-");
     let device = p.device_uri.as_deref().unwrap_or("-");
     let make_model = p.make_model.as_deref().unwrap_or("-");
+
+    let t_info = pick(lang, "说明", "Info");
+    let t_location = pick(lang, "位置", "Location");
+    let t_device = pick(lang, "设备", "Device");
+    let t_model = pick(lang, "型号", "Model");
+    let t_state = pick(lang, "状态", "State");
+    let t_accepting = pick(lang, "接受作业", "Accepting");
+    let t_jobs = pick(lang, "作业", "Jobs");
+    let t_name = pick(lang, "名称", "Name");
+    let t_format = pick(lang, "格式", "Format");
+    let t_color = pick(lang, "颜色", "Color");
+    let t_size = pick(lang, "大小", "Size");
+    let t_time = pick(lang, "时间", "Time");
+    let t_duration = pick(lang, "耗时", "Duration");
+    let t_reason = pick(lang, "原因", "Reason");
+    let t_action = pick(lang, "操作", "Action");
+    let t_cancel = pick(lang, "取消", "Cancel");
+    let t_back = pick(lang, "返回首页", "Back");
+    let t_no_jobs = pick(lang, "暂无作业", "No jobs");
 
     // 只取元数据：列表页不需要文档数据，避免把队列里的大文档整份克隆。
     let jobs_guard = jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,13 +461,13 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
                 "<form class=\"inline\" method=\"post\" action=\"/cancel\">\
                  <input type=\"hidden\" name=\"job-id\" value=\"{}\">\
                  <input type=\"hidden\" name=\"printer\" value=\"{}\">\
-                 <button type=\"submit\">取消 / Cancel</button></form>",
-                j.id, j.printer
+                 <button type=\"submit\">{}</button></form>",
+                j.id, j.printer, t_cancel
             )
         } else {
             String::new()
         };
-        let err = error_cell(j.last_error.as_deref());
+        let err = error_cell(j.last_error.as_deref(), lang);
         let dur = j
             .duration()
             .map(duration_label)
@@ -307,12 +477,12 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
         } else {
             human_bytes(j.data_size)
         };
-        let color = color_label(&j.options);
+        let color = color_label(&j.options, lang);
         rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             j.id,
             escape_html(&j.name),
-            state_label_web(j.state),
+            state_label(j.state, lang),
             escape_html(&j.document_format),
             color,
             size,
@@ -323,41 +493,41 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
         ));
     }
     if rows.is_empty() {
-        rows = "<tr><td colspan=\"10\">暂无作业 / No jobs</td></tr>".into();
+        rows = format!("<tr><td colspan=\"10\">{}</td></tr>", t_no_jobs);
     }
 
     format!(
-        "{head}<h1>{}</h1><p><a href=\"/\">← 返回首页 / Back</a></p>\
+        "{head}<p><a href=\"/\">← {t_back}</a></p>\
          <table class=\"cards\"><tbody>\
-         <tr><th>说明 / Info</th><td>{}</td></tr>\
-         <tr><th>位置 / Location</th><td>{}</td></tr>\
-         <tr><th>设备 / Device</th><td><code>{}</code></td></tr>\
-         <tr><th>型号 / Model</th><td>{}</td></tr>\
-         <tr><th>状态 / State</th><td>{}</td></tr>\
-         <tr><th>接受作业 / Accepting</th><td>{}</td></tr>\
+         <tr><th>{t_info}</th><td>{}</td></tr>\
+         <tr><th>{t_location}</th><td>{}</td></tr>\
+         <tr><th>{t_device}</th><td><code>{}</code></td></tr>\
+         <tr><th>{t_model}</th><td>{}</td></tr>\
+         <tr><th>{t_state}</th><td>{}</td></tr>\
+         <tr><th>{t_accepting}</th><td>{}</td></tr>\
          </tbody></table>\
-         <h2>作业 / Jobs</h2>\
-         <table><thead><tr><th>#</th><th>名称 / Name</th><th>状态 / State</th><th>格式 / Format</th><th>颜色 / Color</th><th>大小 / Size</th><th>时间 / Time</th><th>耗时 / Duration</th><th>原因 / Reason</th><th>操作 / Action</th></tr></thead>\
+         <h2>{t_jobs}</h2>\
+         <table><thead><tr><th>#</th><th>{t_name}</th><th>{t_state}</th><th>{t_format}</th><th>{t_color}</th><th>{t_size}</th><th>{t_time}</th><th>{t_duration}</th><th>{t_reason}</th><th>{t_action}</th></tr></thead>\
          <tbody>{}</tbody></table>\
          {}</body></html>",
-        escape_html(&p.name),
         escape_html(info),
         escape_html(location),
         escape_html(device),
         escape_html(make_model),
         escape_html(&p.state),
-        if p.accepting { "是 / Yes" } else { "否 / No" },
+        accepting_label(p.accepting, lang),
         rows,
         TS_JS
     )
 }
 
-fn render_index(cfg: &Config, jobs: &Mutex<JobStore>) -> String {
-    render_index_with_flash(cfg, jobs, "")
+fn render_index(cfg: &Config, jobs: &Mutex<JobStore>, lang: Lang) -> String {
+    render_index_with_flash(cfg, jobs, "", lang)
 }
 
 /// 页面模板与样式（编译期嵌入，运行时零外部文件依赖）。
-const INDEX_HTML: &str = include_str!("../assets/web/index.html");
+const INDEX_HTML_ZH: &str = include_str!("../assets/web/index_zh.html");
+const INDEX_HTML_EN: &str = include_str!("../assets/web/index_en.html");
 const INDEX_CSS: &str = include_str!("../assets/web/style.css");
 
 /// 把 `<time data-epoch="...">` 渲染成**浏览器本地时区**。
@@ -372,29 +542,12 @@ fn time_tag(secs: u64) -> String {
     )
 }
 
-/// 从过滤器选项串判断黑白/彩色（`ColorModel` / `CNGrayscale`）。
-fn color_label(options: &str) -> &'static str {
-    let gray = options.contains("ColorModel=Gray") || options.contains("CNGrayscale=True");
-    let color = options.contains("ColorModel=RGB") || options.contains("CNGrayscale=False");
-    match (gray, color) {
-        (true, _) => "黑白 / Mono",
-        (false, true) => "彩色 / Color",
-        _ => "-",
-    }
-}
-
-/// 「原因」单元格：默认折叠（原生 `<details>`），点击才展开完整错误。
-fn error_cell(err: Option<&str>) -> String {
-    match err {
-        Some(e) if !e.trim().is_empty() => format!(
-            "<details class=\"err\"><summary>查看原因 / Show reason</summary><code>{}</code></details>",
-            escape_html(e)
-        ),
-        _ => "-".to_string(),
-    }
-}
-
-fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) -> String {
+fn render_index_with_flash(
+    cfg: &Config,
+    jobs: &Mutex<JobStore>,
+    flash: &str,
+    lang: Lang,
+) -> String {
     // 只取元数据：列表页不需要文档数据，避免把队列里的大文档整份克隆。
     let jobs_guard = jobs.lock().unwrap_or_else(|e| e.into_inner());
     let all = jobs_guard.list_meta(crate::jobs::WhichJobs::All);
@@ -433,7 +586,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
             escape_html(p.info.as_deref().unwrap_or("")),
             escape_html(p.device_uri.as_deref().unwrap_or("-")),
             escape_html(&p.state),
-            if p.accepting { "是 / Yes" } else { "否 / No" },
+            accepting_label(p.accepting, lang),
             q
         ));
     }
@@ -441,7 +594,10 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
     // 作业表格行
     let mut job_rows = String::new();
     if all.is_empty() {
-        job_rows.push_str("<tr><td colspan=\"11\">暂无作业 / No jobs</td></tr>");
+        job_rows.push_str(&format!(
+            "<tr><td colspan=\"11\">{}</td></tr>",
+            pick(lang, "暂无作业", "No jobs")
+        ));
     }
     for j in all.iter().rev() {
         let secs = j
@@ -455,13 +611,15 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
                 "<form class=\"inline\" method=\"post\" action=\"/cancel\">\
                  <input type=\"hidden\" name=\"job-id\" value=\"{}\">\
                  <input type=\"hidden\" name=\"printer\" value=\"{}\">\
-                 <button type=\"submit\">取消 / Cancel</button></form>",
-                j.id, j.printer
+                 <button type=\"submit\">{}</button></form>",
+                j.id,
+                j.printer,
+                pick(lang, "取消", "Cancel")
             )
         } else {
             String::new()
         };
-        let err = error_cell(j.last_error.as_deref());
+        let err = error_cell(j.last_error.as_deref(), lang);
         let dur = j
             .duration()
             .map(duration_label)
@@ -471,13 +629,13 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
         } else {
             human_bytes(j.data_size)
         };
-        let color = color_label(&j.options);
+        let color = color_label(&j.options, lang);
         job_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             j.id,
             escape_html(&j.name),
             escape_html(&j.printer),
-            state_label_web(j.state),
+            state_label(j.state, lang),
             escape_html(&j.document_format),
             color,
             size,
@@ -488,9 +646,14 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
         ));
     }
 
+    let index_html = match lang {
+        Lang::Zh => INDEX_HTML_ZH,
+        Lang::En => INDEX_HTML_EN,
+    };
+
     // flash 必须**最后**替换：先替换其它占位符时，flash 文本里若含
     // `{{job_rows}}` 之类会被二次替换，注入服务器生成的 HTML。
-    INDEX_HTML
+    index_html
         .replace("{{style}}", INDEX_CSS)
         .replace("{{printers}}", &printers)
         .replace("{{printer_rows}}", &printer_rows)
@@ -499,6 +662,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
         .replace("{{pending}}", &pending.to_string())
         .replace("{{ts_js}}", TS_JS)
         .replace("{{version}}", env!("CARGO_PKG_VERSION"))
+        .replace("{{lang_select}}", &lang_select(lang))
         .replace("{{flash}}", &flash_html)
 }
 
@@ -726,7 +890,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_index(&cfg, &jobs);
+        let html = render_index(&cfg, &jobs, Lang::Zh);
         assert!(html.contains("office"));
         assert!(html.contains("暂无作业"));
         assert!(html.contains("multipart/form-data"));
@@ -756,16 +920,16 @@ mod tests {
             crate::jobs::JobState::Aborted,
             Some("bjnp 发送失败：connection closed".into()),
         );
-        let html = render_index(&cfg, &jobs);
-        assert!(html.contains("<th>原因 / Reason</th>"), "表头应有原因列");
-        assert!(html.contains("<th>耗时 / Duration</th>"), "表头应有耗时列");
-        assert!(html.contains("<th>大小 / Size</th>"), "表头应有大小列");
-        assert!(html.contains("<th>颜色 / Color</th>"), "表头应有颜色列");
+        let html = render_index(&cfg, &jobs, Lang::Zh);
+        assert!(html.contains("<th>原因</th>"), "表头应有原因列");
+        assert!(html.contains("<th>耗时</th>"), "表头应有耗时列");
+        assert!(html.contains("<th>大小</th>"), "表头应有大小列");
+        assert!(html.contains("<th>颜色</th>"), "表头应有颜色列");
         assert!(html.contains("1 B"), "应显示文档大小");
-        assert!(html.contains("失败 / Failed"), "状态应为中英");
+        assert!(html.contains("失败"), "状态应为中英");
         assert!(html.contains("bjnp 发送失败"));
         assert!(html.contains("<details"), "原因应默认折叠");
-        assert!(html.contains("查看原因 / Show reason"));
+        assert!(html.contains("查看原因"));
         assert!(html.contains("data-epoch="), "时间应带 data-epoch");
         assert!(html.contains("toLocaleString"), "应有本地时区脚本");
     }
@@ -773,14 +937,22 @@ mod tests {
     #[test]
     fn color_labels_from_options() {
         assert_eq!(
-            color_label("PageSize=A4 ColorModel=Gray CNGrayscale=True Duplex=None"),
-            "黑白 / Mono"
+            color_label(
+                "PageSize=A4 ColorModel=Gray CNGrayscale=True Duplex=None",
+                Lang::Zh
+            ),
+            "黑白"
         );
         assert_eq!(
-            color_label("PageSize=A4 ColorModel=RGB CNGrayscale=False Duplex=None"),
-            "彩色 / Color"
+            color_label(
+                "PageSize=A4 ColorModel=RGB CNGrayscale=False Duplex=None",
+                Lang::Zh
+            ),
+            "彩色"
         );
-        assert_eq!(color_label("PageSize=A4"), "-");
+        assert_eq!(color_label("PageSize=A4", Lang::Zh), "-");
+        assert_eq!(color_label("ColorModel=Gray", Lang::En), "Mono");
+        assert_eq!(color_label("ColorModel=RGB", Lang::En), "Color");
     }
 
     #[test]
@@ -810,7 +982,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_index_with_flash(&cfg, &jobs, "{{job_rows}}");
+        let html = render_index_with_flash(&cfg, &jobs, "{{job_rows}}", Lang::Zh);
         assert!(
             html.contains("{{job_rows}}"),
             "flash 里的占位符不应被二次替换: {}",
@@ -829,7 +1001,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_printer(&cfg, &jobs, "office");
+        let html = render_printer(&cfg, &jobs, "office", Lang::Zh);
         assert!(!html.contains("<script>alert"), "状态未转义: {html}");
         assert!(html.contains("&lt;script&gt;"));
     }
@@ -864,5 +1036,32 @@ mod tests {
         assert_eq!(urldecode("%中"), "%中");
         assert_eq!(urldecode("100%"), "100%");
         assert_eq!(urldecode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn detect_lang_priority() {
+        let zh = vec![("accept-language".into(), "zh-CN,zh;q=0.9".into())];
+        assert_eq!(detect_lang_with_locale(&zh, None), Lang::Zh);
+        let en = vec![("accept-language".into(), "en-US,en;q=0.9".into())];
+        assert_eq!(detect_lang_with_locale(&en, None), Lang::En);
+        let cookie = vec![
+            ("cookie".into(), "lang=en".into()),
+            ("accept-language".into(), "zh-CN".into()),
+        ];
+        assert_eq!(detect_lang_with_locale(&cookie, None), Lang::En);
+        assert_eq!(detect_lang_with_locale(&[], Some("zh_CN.UTF-8")), Lang::Zh);
+        assert_eq!(detect_lang_with_locale(&[], Some("C.UTF-8")), Lang::En);
+    }
+
+    #[test]
+    fn labels_are_language_specific() {
+        assert_eq!(state_label(JobState::Completed, Lang::Zh), "完成");
+        assert_eq!(state_label(JobState::Completed, Lang::En), "Completed");
+        assert_eq!(state_label(JobState::Processing, Lang::Zh), "打印中");
+        assert_eq!(state_label(JobState::Processing, Lang::En), "Printing");
+        assert_eq!(color_label("ColorModel=RGB", Lang::Zh), "彩色");
+        assert_eq!(color_label("ColorModel=Gray", Lang::En), "Mono");
+        assert_eq!(accepting_label(true, Lang::Zh), "是");
+        assert_eq!(accepting_label(false, Lang::En), "No");
     }
 }

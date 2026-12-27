@@ -35,6 +35,8 @@ service dependencies** while printing the right content to LAN printers.
 - **Robustness and security**: request-size limits, recursion limits, atomic
   persistence, ACL/Basic/TLS, filter write-failure detection, cross-printer
   isolation, duplicate-submit protection.
+- **Bilingual Web UI**: automatically follows the browser/system language,
+  with a manual language switcher.
 - **Versioned release packages**: aarch64 and x86_64 tarballs with an install
   script, systemd unit, config template, `VERSION`, and `BUILD_INFO`.
 

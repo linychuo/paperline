@@ -17,6 +17,8 @@ h2 { font-size: .82rem; margin: 0 0 .7rem; color: var(--muted);
 .sub { color: var(--muted); font-size: .85rem; }
 .version { margin-left: auto; color: var(--muted); font-size: .8rem;
            font-variant-numeric: tabular-nums; }
+.lang { margin-left: .4rem; font: inherit; font-size: .8rem; padding: .2rem .3rem;
+        border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); }
 .card {
   background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   padding: 1rem 1.1rem; margin-bottom: 1rem;
