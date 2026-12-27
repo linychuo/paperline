@@ -24,6 +24,7 @@ BUILD_INFO            # 版本 / commit / target
 ## 安装
 
 ```sh
+mkdir -p paperline-dist
 tar -xzf paperline-v0.1.0-aarch64.tar.gz -C paperline-dist
 cd paperline-dist
 sudo sh install.sh

@@ -199,6 +199,7 @@ jobs:
             ## 安装
 
             ```sh
+            mkdir -p paperline-dist
             tar -xzf paperline-${{ github.ref_name }}-<arch>.tar.gz -C paperline-dist
             cd paperline-dist
             sudo sh install.sh
