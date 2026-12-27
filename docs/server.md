@@ -145,6 +145,12 @@ program = "/opt/paperline/img2raster"
   内容魔数，不符按 `0x040B` 拒绝；空文档按 400 拒绝。
 - **IPP 递归深度**：集合嵌套上限 64 层，超限按 400 拒绝。
 - **认证**：`auth_type = "none"` 真正关闭；`basic` 用 htpasswd `{SHA}`。
+  注意这里的 `{SHA}` 是 `base64(SHA-256(password))`，**不是** `htpasswd -s`
+  的 SHA-1。生成：
+  ```sh
+  printf '%s' 'your-password' | openssl dgst -sha256 -binary | openssl base64 -A
+  ```
+  写入 `/etc/paperline/users`，格式：`user:{SHA}<base64>`。
 - **TLS**：证书/私钥存在则强制启用；初始化失败**拒绝启动**（不降级明文）。
 - **ACL**：`[[server.acl]]`（allow/deny + 单 IP/CIDR）与 `acl_order`；未配置
   规则时不生效。

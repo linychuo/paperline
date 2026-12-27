@@ -2,7 +2,7 @@
 # 人都可发现打印机、提交/取消作业并枚举作业名。建议至少启用 ACL 或 Basic：
 #   [server.security]
 #   auth_type = "basic"
-#   auth_user_file = "/etc/paperline/users"     # htpasswd 格式，{SHA}
+#   auth_user_file = "/etc/paperline/users"     # {SHA}=base64(SHA-256(pass))，不是 htpasswd -s
 #   [[server.acl]]
 #   action = "allow"
 #   address = "192.0.2.0/24"

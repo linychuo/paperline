@@ -16,7 +16,7 @@ filter_ld_library_path = "/opt/paperline/lib"  # pdf2raster 找 libpdfium.so
 
 [server.security]
 auth_type = "none"                   # none = 关闭认证；basic = 启用 Basic
-auth_user_file = "/etc/paperline/users"
+auth_user_file = "/etc/paperline/users"     # {SHA}=base64(SHA-256(pass))，不是 htpasswd -s
 tls_certificate = "/etc/paperline/server.crt"
 tls_key = "/etc/paperline/server.key"  # 配置后强制 TLS，初始化失败会拒绝启动（不降级明文）
 

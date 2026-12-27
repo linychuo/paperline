@@ -7,8 +7,10 @@
 //! - `Order deny,allow`：命中任一 Deny 且未命中任何 Allow → 拒绝；否则放行。
 //! - 没有任何规则时：**全部拒绝**（白名单默认收紧，避免误暴露）。
 //!
-//! 认证：htpasswd 格式，支持 `{SHA}`（即 `base64(sha256(password))`，
-//! 对应 `htpasswd -s`）。其它 scheme（如 `$apr1$`）视为不可验证。
+//! 认证：简单 htpasswd 格式，支持 `{SHA}`，但这里的 `{SHA}` 是
+//! `base64(SHA-256(password))`，**不是** `htpasswd -s` 的 SHA-1。
+//! 生成：`printf '%s' 'password' | openssl dgst -sha256 -binary | openssl base64 -A`
+//! 其它 scheme（如 `$apr1$`、标准 `{SHA}` SHA-1）视为不可验证。
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
