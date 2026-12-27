@@ -102,6 +102,11 @@ cost = 100
 program = "/opt/paperline/img2raster"
 ```
 
+> 非 Canon 打印机：用 `ipp://` / `socket://` / `lpd://` / `usb://` 后端 +
+> `[[filters]]` 过滤链，并用 `document_formats` / `color_modes` /
+> `media_sizes` / `media_types` / `urf_supported` 覆盖内置能力。
+> 详见 `docs/扩展其他打印机.md`（[English](extending.md)）。
+
 ## IPP 行为
 
 - **操作**：`Print-Job` / `Validate-Job` / `Cancel-Job` / `Get-Jobs` /

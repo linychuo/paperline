@@ -39,6 +39,26 @@ make_model = "Canon G3000 series"
 # 双面作业按 client-error 拒绝而不是按单面打印却报成功。
 duplex = false
 
+# ---- 非 Canon 打印机可覆盖以下能力（留空 = 使用内置默认值）----
+# 接受的输入格式（默认：PDF/PNG/JPEG/PWG/URF/CUPS-raster/octet-stream）
+# document_formats = ["application/pdf", "image/png", "image/jpeg"]
+# 默认输入格式（默认：document_formats 第一项，或 application/pdf）
+# document_format_default = "application/pdf"
+# 颜色模式（默认：auto/color/monochrome/auto-color/auto-monochrome）
+# color_modes = ["auto", "color", "monochrome"]
+# 是否支持彩色（默认：从 color_modes 推导）
+# color_supported = true
+# 纸张尺寸（默认：A4/Letter）
+# media_sizes = ["iso_a4_210x297mm", "na_letter_8.5x11in"]
+# 默认纸张尺寸（默认：media_sizes 第一项）
+# media_default = "iso_a4_210x297mm"
+# 纸型（默认：stationery/photographic-glossy/luster/semigloss）
+# media_types = ["stationery", "photographic-glossy"]
+# 默认纸型（默认：stationery）
+# media_type_default = "stationery"
+# AirPrint URF 能力（默认：V1.4/CP1/W8/PQ4/SRGB24/RS600/FN3）
+# urf_supported = ["V1.4", "CP1", "W8", "PQ4", "SRGB24", "RS600", "FN3"]
+
 # 过滤链：source -> destination，代价，过滤器程序。
 # 推荐使用仓库自研链（零 Canon 二进制、零外部过滤器 SDK）：
 [[filters]]

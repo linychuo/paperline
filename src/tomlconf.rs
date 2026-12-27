@@ -70,6 +70,24 @@ struct PrinterToml {
     filter_target: Option<String>,
     #[serde(default)]
     duplex: Option<bool>,
+    #[serde(default)]
+    document_formats: Vec<String>,
+    #[serde(default)]
+    document_format_default: Option<String>,
+    #[serde(default)]
+    color_modes: Vec<String>,
+    #[serde(default)]
+    color_supported: Option<bool>,
+    #[serde(default)]
+    media_sizes: Vec<String>,
+    #[serde(default)]
+    media_default: Option<String>,
+    #[serde(default)]
+    media_types: Vec<String>,
+    #[serde(default)]
+    media_type_default: Option<String>,
+    #[serde(default)]
+    urf_supported: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +111,15 @@ impl From<PrinterToml> for Printer {
             make_model: t.make_model,
             filter_target: t.filter_target,
             duplex: t.duplex.unwrap_or(false),
+            document_formats: t.document_formats,
+            document_format_default: t.document_format_default,
+            color_modes: t.color_modes,
+            color_supported: t.color_supported,
+            media_sizes: t.media_sizes,
+            media_default: t.media_default,
+            media_types: t.media_types,
+            media_type_default: t.media_type_default,
+            urf_supported: t.urf_supported,
         }
     }
 }
@@ -202,6 +229,12 @@ name = "canon-g3800-paperline"
 device_uri = "bjnp://192.0.2.10:8611"
 filter_target = "application/vnd.canon-ij"
 accepting = true
+document_formats = ["application/pdf", "application/postscript"]
+document_format_default = "application/postscript"
+color_modes = ["monochrome"]
+media_sizes = ["na_letter_8.5x11in"]
+media_types = ["stationery"]
+urf_supported = ["W8"]
 
 [[filters]]
 source = "image/png"
@@ -235,6 +268,18 @@ program = "/opt/paperline/img2raster"
             Some("application/vnd.canon-ij")
         );
         assert!(pr.accepting);
+        assert_eq!(
+            pr.document_formats,
+            vec!["application/pdf", "application/postscript"]
+        );
+        assert_eq!(
+            pr.document_format_default.as_deref(),
+            Some("application/postscript")
+        );
+        assert_eq!(pr.color_modes, vec!["monochrome"]);
+        assert_eq!(pr.media_sizes, vec!["na_letter_8.5x11in"]);
+        assert_eq!(pr.media_types, vec!["stationery"]);
+        assert_eq!(pr.urf_supported, vec!["W8"]);
         assert_eq!(cfg.filter_convs.len(), 1);
         assert_eq!(cfg.filter_convs[0].src, "image/png");
     }

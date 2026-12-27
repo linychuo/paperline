@@ -125,7 +125,7 @@ pub fn handle(
                         duplex_supported: p.duplex,
                     };
                     let fmt = crate::util::guess_format(&f.filename);
-                    let (copies, options) = match attrs.to_options() {
+                    let (copies, options) = match attrs.to_options_for(p) {
                         Ok(v) => v,
                         Err(e) => {
                             let html =

@@ -22,12 +22,137 @@ pub struct Printer {
     /// 是否声明/接受自动双面。默认 `false`：Canon G3800 等机型没有
     /// 自动双面器，广播 `two-sided-*` 属于「承诺了不支持的功能」。
     pub duplex: bool,
+    /// 接受的输入格式（`document-format-supported`）。默认空 = 内置列表。
+    pub document_formats: Vec<String>,
+    /// 默认输入格式。默认空 = 第一个 `document_formats` 或 `application/pdf`。
+    pub document_format_default: Option<String>,
+    /// 支持的打印颜色模式（`print-color-mode-supported`）。默认空 = 内置列表。
+    pub color_modes: Vec<String>,
+    /// 是否支持彩色。默认空 = 由 `color_modes` 推导。
+    pub color_supported: Option<bool>,
+    /// 支持的纸张尺寸（`media-supported`）。默认空 = A4/Letter。
+    pub media_sizes: Vec<String>,
+    /// 默认纸张尺寸。默认空 = 第一个 `media_sizes`。
+    pub media_default: Option<String>,
+    /// 支持的纸型（`media-type-supported`）。默认空 = 内置列表。
+    pub media_types: Vec<String>,
+    /// 默认纸型。默认空 = `stationery`。
+    pub media_type_default: Option<String>,
+    /// AirPrint URF 能力（`urf-supported`）。默认空 = 内置列表。
+    pub urf_supported: Vec<String>,
 }
+
+/// 内置输入格式（与旧版硬编码列表一致，便于 Canon 队列零配置迁移）。
+pub const DEFAULT_DOCUMENT_FORMATS: &[&str] = &[
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "image/pwg-raster",
+    "image/urf",
+    "application/vnd.cups-raster",
+    "application/octet-stream",
+];
+
+/// 内置颜色模式。
+pub const DEFAULT_COLOR_MODES: &[&str] = &[
+    "auto",
+    "color",
+    "monochrome",
+    "auto-color",
+    "auto-monochrome",
+];
+
+/// 内置纸张尺寸。
+pub const DEFAULT_MEDIA_SIZES: &[&str] = &["iso_a4_210x297mm", "na_letter_8.5x11in"];
+
+/// 内置纸型。
+pub const DEFAULT_MEDIA_TYPES: &[&str] =
+    &["stationery", "photographic-glossy", "luster", "semigloss"];
+
+/// 内置 AirPrint URF 能力。
+pub const DEFAULT_URF_SUPPORTED: &[&str] = &["V1.4", "CP1", "W8", "PQ4", "SRGB24", "RS600", "FN3"];
 
 impl Printer {
     /// 该队列的 IPP 地址（相对路径）。
     pub fn uri_path(&self) -> String {
         format!("/printers/{}", self.name)
+    }
+
+    /// 该打印机接受的输入格式。
+    pub fn document_formats(&self) -> Vec<&str> {
+        if self.document_formats.is_empty() {
+            DEFAULT_DOCUMENT_FORMATS.to_vec()
+        } else {
+            self.document_formats.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// 默认输入格式。
+    pub fn document_format_default(&self) -> String {
+        self.document_format_default
+            .clone()
+            .or_else(|| self.document_formats.first().cloned())
+            .unwrap_or_else(|| DEFAULT_DOCUMENT_FORMATS[0].to_string())
+    }
+
+    /// 该打印机支持的颜色模式。
+    pub fn color_modes(&self) -> Vec<&str> {
+        if self.color_modes.is_empty() {
+            DEFAULT_COLOR_MODES.to_vec()
+        } else {
+            self.color_modes.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// 是否支持彩色（显式配置优先，否则从颜色模式推导）。
+    pub fn color_supported(&self) -> bool {
+        self.color_supported.unwrap_or_else(|| {
+            self.color_modes()
+                .iter()
+                .any(|m| matches!(*m, "color" | "auto-color"))
+        })
+    }
+
+    /// 该打印机支持的纸张尺寸。
+    pub fn media_sizes(&self) -> Vec<&str> {
+        if self.media_sizes.is_empty() {
+            DEFAULT_MEDIA_SIZES.to_vec()
+        } else {
+            self.media_sizes.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// 默认纸张尺寸。
+    pub fn media_default(&self) -> String {
+        self.media_default
+            .clone()
+            .or_else(|| self.media_sizes.first().cloned())
+            .unwrap_or_else(|| DEFAULT_MEDIA_SIZES[0].to_string())
+    }
+
+    /// 该打印机支持的纸型。
+    pub fn media_types(&self) -> Vec<&str> {
+        if self.media_types.is_empty() {
+            DEFAULT_MEDIA_TYPES.to_vec()
+        } else {
+            self.media_types.iter().map(String::as_str).collect()
+        }
+    }
+
+    /// 默认纸型。
+    pub fn media_type_default(&self) -> String {
+        self.media_type_default
+            .clone()
+            .unwrap_or_else(|| "stationery".to_string())
+    }
+
+    /// 该打印机广播的 AirPrint URF 能力。
+    pub fn urf_supported(&self) -> Vec<&str> {
+        if self.urf_supported.is_empty() {
+            DEFAULT_URF_SUPPORTED.to_vec()
+        } else {
+            self.urf_supported.iter().map(String::as_str).collect()
+        }
     }
 }
 
@@ -110,6 +235,15 @@ impl Default for Printer {
             make_model: None,
             filter_target: None,
             duplex: false,
+            document_formats: Vec::new(),
+            document_format_default: None,
+            color_modes: Vec::new(),
+            color_supported: None,
+            media_sizes: Vec::new(),
+            media_default: None,
+            media_types: Vec::new(),
+            media_type_default: None,
+            urf_supported: Vec::new(),
         }
     }
 }
@@ -172,4 +306,36 @@ pub fn parse_addr_spec(s: &str) -> Option<AddrSpec> {
         return Some(AddrSpec::Cidr(ip, prefix));
     }
     s.parse::<Ipv4Addr>().ok().map(AddrSpec::Ip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn printer_capability_defaults_and_overrides() {
+        let p = Printer::default();
+        assert_eq!(p.document_formats(), DEFAULT_DOCUMENT_FORMATS.to_vec());
+        assert_eq!(p.document_format_default(), "application/pdf");
+        assert_eq!(p.color_modes(), DEFAULT_COLOR_MODES.to_vec());
+        assert!(p.color_supported());
+        assert_eq!(p.media_sizes(), DEFAULT_MEDIA_SIZES.to_vec());
+        assert_eq!(p.media_default(), "iso_a4_210x297mm");
+        assert_eq!(p.media_types(), DEFAULT_MEDIA_TYPES.to_vec());
+        assert_eq!(p.media_type_default(), "stationery");
+        assert_eq!(p.urf_supported(), DEFAULT_URF_SUPPORTED.to_vec());
+
+        let p = Printer {
+            document_formats: vec!["application/postscript".into()],
+            color_modes: vec!["monochrome".into()],
+            media_sizes: vec!["na_letter_8.5x11in".into()],
+            media_types: vec!["stationery".into()],
+            urf_supported: vec!["W8".into()],
+            ..Default::default()
+        };
+        assert_eq!(p.document_format_default(), "application/postscript");
+        assert!(!p.color_supported());
+        assert_eq!(p.media_default(), "na_letter_8.5x11in");
+        assert_eq!(p.urf_supported(), vec!["W8"]);
+    }
 }

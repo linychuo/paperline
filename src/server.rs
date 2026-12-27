@@ -830,7 +830,7 @@ fn resolve_printer(cfg: &Config, path: &str, req: &Request) -> PrinterSel {
 fn validate_job(req: &Request, p: &Printer) -> Vec<u8> {
     let mut attrs = JobAttrs::from_req(req);
     attrs.duplex_supported = p.duplex;
-    match attrs.to_options() {
+    match attrs.to_options_for(p) {
         Ok(_) => err_resp(STATUS_OK, req),
         Err(e) => {
             eprintln!("paperline: Validate-Job 拒绝：{e}");
@@ -910,6 +910,54 @@ fn canonical_printer_uri(p: &Printer, host: Option<&str>) -> String {
     }
 }
 
+/// 按打印机颜色能力生成 AirPrint 预设（Color / Black & White）。
+fn job_presets(p: &Printer) -> Vec<Vec<CollectionMember>> {
+    let media_type = p.media_type_default();
+    let media_col = || {
+        vec![
+            CollectionMember::attr("media-type", TAG_KEYWORD, media_type.as_bytes().to_vec()),
+            CollectionMember::attr("media-source", TAG_KEYWORD, b"auto".to_vec()),
+        ]
+    };
+    let mut presets = Vec::new();
+    if p.color_supported() {
+        presets.push(vec![
+            CollectionMember::attr("preset-name", TAG_NAME, b"Color".to_vec()),
+            CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"color".to_vec()),
+            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
+            CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
+            CollectionMember::collection("media-col", media_col()),
+        ]);
+    }
+    if p.color_modes()
+        .iter()
+        .any(|m| matches!(*m, "monochrome" | "auto-monochrome"))
+    {
+        presets.push(vec![
+            CollectionMember::attr("preset-name", TAG_NAME, b"Black & White".to_vec()),
+            CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"monochrome".to_vec()),
+            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
+            CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
+            CollectionMember::collection("media-col", media_col()),
+        ]);
+    }
+    if presets.is_empty() {
+        let mode = p
+            .color_modes()
+            .first()
+            .map(|m| (*m).to_string())
+            .unwrap_or_else(|| "auto".to_string());
+        presets.push(vec![
+            CollectionMember::attr("preset-name", TAG_NAME, b"Default".to_vec()),
+            CollectionMember::attr("print-color-mode", TAG_KEYWORD, mode.into_bytes()),
+            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
+            CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
+            CollectionMember::collection("media-col", media_col()),
+        ]);
+    }
+    presets
+}
+
 /// 标准的操作属性组（charset / natural-language）。
 /// AirPrint/driverless 打印需要的完整打印机属性集。
 fn printer_attributes(
@@ -948,6 +996,9 @@ fn printer_attributes(
     };
     // prefs 来自本地文件，可能手写/损坏；只广播合法范围，避免客户端
     // 拿到 copies-default=0 这类非法值。
+    let color_modes = p.color_modes();
+    let media_sizes = p.media_sizes();
+    let media_types = p.media_types();
     let sides_default = pref
         .sides
         .as_deref()
@@ -956,21 +1007,30 @@ fn printer_attributes(
     let color_default = pref
         .color_mode
         .as_deref()
-        .filter(|c| COLOR_MODE_SUPPORTED.contains(c))
-        .unwrap_or("auto");
+        .filter(|c| color_modes.contains(c))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            p.color_modes()
+                .first()
+                .map(|s| (*s).to_string())
+                .unwrap_or_else(|| "auto".to_string())
+        });
     let media_default = pref
         .media
         .as_deref()
-        .filter(|m| MEDIA_SUPPORTED.contains(m))
-        .unwrap_or("iso_a4_210x297mm");
+        .filter(|m| media_sizes.contains(m))
+        .map(str::to_string)
+        .unwrap_or_else(|| p.media_default());
     let media_type_default = pref
         .media_type
         .as_deref()
-        .filter(|m| MEDIA_TYPE_SUPPORTED.contains(m))
-        .unwrap_or("stationery");
+        .filter(|m| media_types.contains(m))
+        .map(str::to_string)
+        .unwrap_or_else(|| p.media_type_default());
     let make_model = p.make_model.as_deref().unwrap_or("IPP Everywhere");
     // 只取计数，不克隆文档数据（否则每次 iPhone 查属性都会复制整队文档）。
     let queued = jobs_guard(jobs).list_meta(WhichJobs::NotCompleted).len();
+    let presets = job_presets(p);
 
     let mut r = op_group(req)
         .group(Group::Printer)
@@ -1033,20 +1093,13 @@ fn printer_attributes(
         r = r.enumv("operations-supported", op as i32);
     }
 
-    // 文档格式
-    for f in [
-        "application/pdf",
-        "image/png",
-        "image/jpeg",
-        "image/pwg-raster",
-        "image/urf",
-        "application/vnd.cups-raster",
-        "application/octet-stream",
-    ] {
+    // 文档格式（按打印机配置；默认内置列表）
+    for f in p.document_formats() {
         r = r.attr(TAG_MIME, "document-format-supported", f.as_bytes());
     }
+    let doc_default = p.document_format_default();
     r = r
-        .attr(TAG_MIME, "document-format-default", b"application/pdf")
+        .attr(TAG_MIME, "document-format-default", doc_default.as_bytes())
         .attr(TAG_KEYWORD, "pdl-override-supported", b"attempted");
 
     // 份数 / 双面 / 颜色
@@ -1060,27 +1113,21 @@ fn printer_attributes(
             .attr(TAG_KEYWORD, "sides-supported", b"two-sided-long-edge")
             .attr(TAG_KEYWORD, "sides-supported", b"two-sided-short-edge");
     }
-    r = r
-        .attr(TAG_KEYWORD, "sides-default", sides_default.as_bytes())
-        .attr(TAG_KEYWORD, "print-color-mode-supported", b"auto")
-        .attr(TAG_KEYWORD, "print-color-mode-supported", b"color")
-        .attr(TAG_KEYWORD, "print-color-mode-supported", b"monochrome")
-        .attr(TAG_KEYWORD, "print-color-mode-supported", b"auto-color")
-        .attr(
-            TAG_KEYWORD,
-            "print-color-mode-supported",
-            b"auto-monochrome",
-        )
-        .attr(
-            TAG_KEYWORD,
-            "print-color-mode-default",
-            color_default.as_bytes(),
-        );
+    r = r.attr(TAG_KEYWORD, "sides-default", sides_default.as_bytes());
+    for c in p.color_modes() {
+        r = r.attr(TAG_KEYWORD, "print-color-mode-supported", c.as_bytes());
+    }
+    r = r.attr(
+        TAG_KEYWORD,
+        "print-color-mode-default",
+        color_default.as_bytes(),
+    );
 
-    // 介质
+    // 介质（按打印机配置；默认 A4/Letter）。
+    for size in p.media_sizes() {
+        r = r.attr(TAG_KEYWORD, "media-supported", size.as_bytes());
+    }
     r = r
-        .attr(TAG_KEYWORD, "media-supported", b"iso_a4_210x297mm")
-        .attr(TAG_KEYWORD, "media-supported", b"na_letter_8.5x11in")
         .attr(TAG_KEYWORD, "media-default", media_default.as_bytes())
         .attr(
             TAG_KEYWORD,
@@ -1089,7 +1136,7 @@ fn printer_attributes(
         )
         // iOS 点名查询的输入源/必备作业属性
         .attr(TAG_KEYWORD, "media-source-supported", b"auto")
-        .attr(TAG_KEYWORD, "media-ready", b"iso_a4_210x297mm");
+        .attr(TAG_KEYWORD, "media-ready", media_default.as_bytes());
 
     // IPP 版本/能力（对齐真实打印服务，iOS 会检查）
     r = r
@@ -1102,15 +1149,14 @@ fn printer_attributes(
             b"subscription-object",
         )
         .attr(TAG_CHARSET, "charset-configured", b"utf-8")
-        .boolean("color-supported", true)
+        .boolean("color-supported", p.color_supported())
         .enumv("print-quality-supported", 3)
         .enumv("print-quality-supported", 4)
         .enumv("print-quality-supported", 5)
         .enumv("print-quality-default", 4)
         .enumv("printer-type", 0x0080_100c)
         .integer("pages-per-minute", 5)
-        // 彩色能力（Apple 侧优先 pwg-raster-document-type-supported）
-        .attr(TAG_KEYWORD, "pwg-raster-document-type-supported", b"srgb_8")
+        // 灰度能力（彩色能力在下面按配置追加）。
         .attr(
             TAG_KEYWORD,
             "pwg-raster-document-type-supported",
@@ -1120,47 +1166,11 @@ fn printer_attributes(
         // 参照 Merlin AirPrint 的预设补丁：
         // 只有同时带 color/quality/sides/media-col 的「完整」预置才会被广播，
         // iOS 才会把选项页行值显示成 preset-name；缺成员会回退。
-        .collection(
-            "job-presets-supported",
-            &[
-                vec![
-                    // AirPrint 1.8 §9.2.20 允许 preset-name 为 name 或 keyword；
-                    // name 直接显示（keyword 才走 printer-strings-uri 本地化）。
-                    CollectionMember::attr("preset-name", TAG_NAME, b"Color".to_vec()),
-                    CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"color".to_vec()),
-                    CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
-                    CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
-                    CollectionMember::collection(
-                        "media-col",
-                        vec![
-                            CollectionMember::attr(
-                                "media-type",
-                                TAG_KEYWORD,
-                                b"stationery".to_vec(),
-                            ),
-                            CollectionMember::attr("media-source", TAG_KEYWORD, b"auto".to_vec()),
-                        ],
-                    ),
-                ],
-                vec![
-                    CollectionMember::attr("preset-name", TAG_NAME, b"Black & White".to_vec()),
-                    CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"monochrome".to_vec()),
-                    CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
-                    CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
-                    CollectionMember::collection(
-                        "media-col",
-                        vec![
-                            CollectionMember::attr(
-                                "media-type",
-                                TAG_KEYWORD,
-                                b"stationery".to_vec(),
-                            ),
-                            CollectionMember::attr("media-source", TAG_KEYWORD, b"auto".to_vec()),
-                        ],
-                    ),
-                ],
-            ],
-        );
+        .collection("job-presets-supported", &presets);
+
+    if p.color_supported() {
+        r = r.attr(TAG_KEYWORD, "pwg-raster-document-type-supported", b"srgb_8");
+    }
 
     // 分辨率：crossfeed i32 + feed i32 + unit(3=dpi)
     let res: [u8; 9] = [
@@ -1203,10 +1213,6 @@ fn printer_attributes(
         .attr(TAG_KEYWORD, "media-col-supported", b"media-source")
         .attr(TAG_KEYWORD, "media-col-supported", b"media-top-margin")
         .attr(TAG_KEYWORD, "media-col-supported", b"media-type")
-        .attr(TAG_KEYWORD, "media-type-supported", b"stationery")
-        .attr(TAG_KEYWORD, "media-type-supported", b"photographic-glossy")
-        .attr(TAG_KEYWORD, "media-type-supported", b"luster")
-        .attr(TAG_KEYWORD, "media-type-supported", b"semigloss")
         .attr(TAG_KEYWORD, "output-bin-supported", b"face-down")
         .attr(TAG_KEYWORD, "output-bin-default", b"face-down")
         .attr(TAG_KEYWORD, "print-scaling-supported", b"auto")
@@ -1214,6 +1220,10 @@ fn printer_attributes(
         .attr(TAG_KEYWORD, "print-scaling-supported", b"fill")
         .attr(TAG_KEYWORD, "print-scaling-supported", b"fit")
         .attr(TAG_KEYWORD, "print-scaling-supported", b"none");
+
+    for mt in p.media_types() {
+        r = r.attr(TAG_KEYWORD, "media-type-supported", mt.as_bytes());
+    }
 
     let dns_name = format!("{} @ {}", p.name, crate::dnssd::hostname());
     r = r
@@ -1232,7 +1242,7 @@ fn printer_attributes(
         );
 
     // AirPrint URF 能力（与真实打印服务相同取值与 keyword 类型，iOS 按此选择栅格化策略）
-    for u in ["V1.4", "CP1", "W8", "PQ4", "SRGB24", "RS600", "FN3"] {
+    for u in p.urf_supported() {
         r = r.attr(TAG_KEYWORD, "urf-supported", u.as_bytes());
     }
 
@@ -1363,20 +1373,34 @@ impl JobAttrs {
         a
     }
 
-    /// 校验取值是否受支持；不支持返回 `Err(说明)`（供上层回 0x040B）。
+    /// 用内置能力列表校验（测试/无打印机上下文）。
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_for(None)
+    }
+
+    /// 用指定打印机的能力列表校验；`None` 时使用内置列表。
+    pub fn validate_for(&self, p: Option<&Printer>) -> Result<(), String> {
+        let media_sizes = p
+            .map(|p| p.media_sizes())
+            .unwrap_or_else(|| MEDIA_SUPPORTED.to_vec());
+        let media_types = p
+            .map(|p| p.media_types())
+            .unwrap_or_else(|| MEDIA_TYPE_SUPPORTED.to_vec());
+        let color_modes = p
+            .map(|p| p.color_modes())
+            .unwrap_or_else(|| COLOR_MODE_SUPPORTED.to_vec());
         if let Some(m) = &self.media {
-            if !MEDIA_SUPPORTED.contains(&m.as_str()) {
+            if !media_sizes.contains(&m.as_str()) {
                 return Err(format!("不支持的 media: {m}"));
             }
         }
         if let Some(m) = &self.media_type {
-            if !MEDIA_TYPE_SUPPORTED.contains(&m.as_str()) {
+            if !media_types.contains(&m.as_str()) {
                 return Err(format!("不支持的 media-type: {m}"));
             }
         }
         if let Some(c) = &self.color_mode {
-            if !COLOR_MODE_SUPPORTED.contains(&c.as_str()) {
+            if !color_modes.contains(&c.as_str()) {
                 return Err(format!("不支持的 print-color-mode: {c}"));
             }
         }
@@ -1396,9 +1420,18 @@ impl JobAttrs {
         Ok(())
     }
 
-    /// 生成 `(份数, 过滤器选项串)`；先校验。
+    /// 生成 `(份数, 过滤器选项串)`；用内置能力列表校验。
     pub fn to_options(&self) -> Result<(u32, String), String> {
-        self.validate()?;
+        self.to_options_impl(None)
+    }
+
+    /// 用指定打印机的能力列表生成选项串。
+    pub fn to_options_for(&self, p: &Printer) -> Result<(u32, String), String> {
+        self.to_options_impl(Some(p))
+    }
+
+    fn to_options_impl(&self, p: Option<&Printer>) -> Result<(u32, String), String> {
+        self.validate_for(p)?;
         let copies = self.copies.unwrap_or(1);
 
         // media -> PPD PageSize
@@ -1422,10 +1455,20 @@ impl JobAttrs {
         let mut options = format!(
             "PageSize={page_size} ColorModel={color_model} CNGrayscale={grayscale} Duplex={duplex}"
         );
-        // media-type -> PPD MediaType
+        // 原始 IPP 关键字也传给过滤器，方便非 Canon 过滤器直接按关键字处理。
+        if let Some(m) = &self.media {
+            options.push_str(&format!(" Media={m}"));
+        }
+        if let Some(c) = &self.color_mode {
+            options.push_str(&format!(" ColorMode={c}"));
+        }
+        if let Some(s) = &self.sides {
+            options.push_str(&format!(" Sides={s}"));
+        }
+        // media-type -> PPD MediaType（未知值回退为原始关键字）
         if let Some(mt) = &self.media_type {
-            let ppd = media_type_to_ppd(mt).ok_or_else(|| format!("不支持的 media-type: {mt}"))?;
-            options.push_str(&format!(" MediaType={ppd}"));
+            let ppd = media_type_to_ppd(mt).unwrap_or(mt.as_str());
+            options.push_str(&format!(" MediaType={ppd} MediaTypeKeyword={mt}"));
         }
         Ok((copies, options))
     }
@@ -1601,7 +1644,7 @@ pub(crate) fn submit_job(
     }
     let mut attrs = JobAttrs::from_req(req);
     attrs.duplex_supported = p.duplex;
-    let (copies, options) = match attrs.to_options() {
+    let (copies, options) = match attrs.to_options_for(p) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("paperline: 拒绝作业（0x{STATUS_ATTR_NOT_SUPPORTED:04x}）：{e}");
@@ -2264,6 +2307,89 @@ mod tests {
         ));
         assert_eq!(sides.len(), 3, "{sides:?}");
         assert!(sides.iter().any(|s| s == "two-sided-long-edge"));
+    }
+
+    #[test]
+    fn printer_attributes_use_per_printer_capabilities() {
+        let jobs = Mutex::new(JobStore::new());
+        let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
+        let req = Request {
+            operation: OP_GET_PRINTER_ATTRIBUTES,
+            request_id: 1,
+            attrs: vec![],
+            data: vec![],
+        };
+        let values = |bytes: &[u8], name: &str| -> Vec<String> {
+            let parsed = Request::parse(bytes).expect("响应应可解析");
+            parsed
+                .attrs
+                .iter()
+                .filter(|a| a.name.eq_ignore_ascii_case(name))
+                .filter_map(|a| a.as_str())
+                .collect()
+        };
+
+        // 非 Canon 的单色 PostScript 打印机：只接受 PDF/PS，只支持 Letter。
+        let generic = Printer {
+            name: "generic".into(),
+            document_formats: vec!["application/pdf".into(), "application/postscript".into()],
+            document_format_default: Some("application/postscript".into()),
+            color_modes: vec!["monochrome".into()],
+            media_sizes: vec!["na_letter_8.5x11in".into()],
+            media_types: vec!["stationery".into()],
+            urf_supported: vec!["V1.4".into(), "W8".into()],
+            ..Default::default()
+        };
+        let bytes = printer_attributes(&jobs, &req, &generic, None, &prefs, None);
+        assert_eq!(
+            values(&bytes, "document-format-supported"),
+            vec!["application/pdf", "application/postscript"]
+        );
+        assert_eq!(
+            values(&bytes, "document-format-default"),
+            vec!["application/postscript"]
+        );
+        assert_eq!(
+            values(&bytes, "print-color-mode-supported"),
+            vec!["monochrome"]
+        );
+        assert_eq!(
+            values(&bytes, "media-supported"),
+            vec!["na_letter_8.5x11in"]
+        );
+        assert_eq!(values(&bytes, "media-type-supported"), vec!["stationery"]);
+        assert_eq!(values(&bytes, "urf-supported"), vec!["V1.4", "W8"]);
+        // 单色打印机只广播 sgray_8，不广播 srgb_8。
+        assert_eq!(
+            values(&bytes, "pwg-raster-document-type-supported"),
+            vec!["sgray_8"]
+        );
+    }
+
+    #[test]
+    fn job_options_use_printer_capabilities() {
+        let p = Printer {
+            name: "generic".into(),
+            media_sizes: vec!["na_letter_8.5x11in".into()],
+            color_modes: vec!["monochrome".into()],
+            media_types: vec!["stationery".into()],
+            ..Default::default()
+        };
+        let req = req_with(vec![
+            attr_kw("media", "na_letter_8.5x11in"),
+            attr_kw("print-color-mode", "monochrome"),
+            attr_kw("media-type", "stationery"),
+        ]);
+        let attrs = JobAttrs::from_req(&req);
+        let (_, opts) = attrs.to_options_for(&p).unwrap();
+        assert!(opts.contains("Media=na_letter_8.5x11in"), "{opts}");
+        assert!(opts.contains("ColorMode=monochrome"), "{opts}");
+        assert!(opts.contains("MediaTypeKeyword=stationery"), "{opts}");
+
+        // 该打印机不支持的颜色模式应被拒绝。
+        let req = req_with(vec![attr_kw("print-color-mode", "color")]);
+        let attrs = JobAttrs::from_req(&req);
+        assert!(attrs.to_options_for(&p).is_err());
     }
 
     #[test]

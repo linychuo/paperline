@@ -1,57 +1,144 @@
-# paperline 部署包
+# paperline deployment package
 
-`docs/部署.md` 的完整说明在此。Release 页面提供版本化安装包：
+This package is built by the Release workflow. It contains everything needed
+to install paperline on a LAN machine (NAS, Raspberry Pi, or a small Linux
+box).
 
-- `paperline-<version>-aarch64.tar.gz`：arm64 NAS / Raspberry Pi / 大多数 ARM NAS
-- `paperline-<version>-x86_64.tar.gz`：x86_64 Linux
-
-解压后目录内容：
+## Contents
 
 ```
-install.sh            # 安装脚本（sudo sh install.sh）
-paperline.toml        # 配置模板（首次安装自动探测打印机；已存在配置时保留）
-paperline.service     # systemd 单元
-paperline             # 主程序
-img2raster            # 图片 → raster
-pdf2raster            # PDF → raster（dlopen libpdfium.so）
-canonij               # raster → Canon IJ
+install.sh            # installer (run with sudo)
+paperline             # server binary
+img2raster            # PNG/JPEG -> raster
+pdf2raster            # PDF -> raster (dlopen libpdfium.so)
+canonij               # raster -> Canon IJ
+bjnp                  # printer discovery tool (optional)
+lib/libpdfium.so      # PDFium for this architecture
+paperline.toml        # config template
+paperline.service     # systemd unit
+VERSION               # version (e.g. v0.1.0)
+BUILD_INFO            # version / commit / target
+README.md             # this file
+extending.md          # how to use non-Canon printers
+```
+
+## Install
+
+```sh
+mkdir -p paperline-dist
+tar -xzf paperline-<version>-<arch>.tar.gz -C paperline-dist
+cd paperline-dist
+sudo sh install.sh
+systemctl status paperline
+```
+
+Verify the download:
+
+```sh
+sha256sum -c SHA256SUMS
+```
+
+`install.sh` runs `bjnp discover` on first install: if it finds exactly one
+Canon printer it fills in its IP; if it finds several it lists them; if it
+finds none (or the package has no `bjnp`) it writes the template and you edit
+`device_uri` manually. Set `PAPERLINE_PRINTER_IP=<ip>` to skip discovery.
+An existing `/etc/paperline/paperline.toml` is kept, never overwritten.
+
+Check the installed version:
+
+```sh
+paperline --version
+```
+
+## Other printers
+
+paperline is not Canon-only. Use an `ipp://`, `socket://`, `lpd://`, or
+`usb://` backend plus a `[[filters]]` chain that converts PDF/PNG/JPEG to the
+printer's native format. The per-printer keys `document_formats`,
+`color_modes`, `media_sizes`, `media_types`, and `urf_supported` override the
+built-in IPP/AirPrint capabilities. See `extending.md` for a complete guide
+and examples.
+
+## Runtime user and permissions
+
+`paperline.service` runs as the dedicated system user `paperline` (created by
+`install.sh`) with `NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`,
+`PrivateDevices`, `ProtectHome`, `LimitNOFILE=65535`, and other hardening.
+
+- `/etc/paperline/paperline.toml`: `640 root:paperline` (contains
+  `device_uri` and local edits, not world-readable).
+- Spool `/var/spool/paperline`: owned by `paperline:paperline`.
+- If you move `request_root`, update `ReadWritePaths=` in the service unit.
+- Ports below 1024 are covered by `CAP_NET_BIND_SERVICE`.
+
+---
+
+# paperline 部署包
+
+本包由 Release workflow 构建，包含在局域网机器（NAS、树莓派或小型 Linux
+主机）上安装 paperline 所需的全部文件。
+
+## 包内容
+
+```
+install.sh            # 安装脚本（sudo 执行）
+paperline             # 服务器二进制
+img2raster            # PNG/JPEG -> raster
+pdf2raster            # PDF -> raster（dlopen libpdfium.so）
+canonij               # raster -> Canon IJ
 bjnp                  # 打印机探测工具（可选）
 lib/libpdfium.so      # 对应架构的 PDFium
+paperline.toml        # 配置模板
+paperline.service     # systemd 单元
 VERSION               # 版本号（如 v0.1.0）
 BUILD_INFO            # 版本 / commit / target
+README.md             # 本文件
+extending.md          # 非 Canon 打印机接入指南
 ```
 
 ## 安装
 
 ```sh
 mkdir -p paperline-dist
-tar -xzf paperline-v0.1.0-aarch64.tar.gz -C paperline-dist
+tar -xzf paperline-<version>-<arch>.tar.gz -C paperline-dist
 cd paperline-dist
 sudo sh install.sh
 systemctl status paperline
 ```
 
-校验下载完整性（在 Release 页面下载的 `SHA256SUMS` 所在目录执行）：
+校验下载完整性：
 
 ```sh
 sha256sum -c SHA256SUMS
 ```
 
-`install.sh` 首次安装（`/etc/paperline/paperline.toml` 不存在）时会自动运行
-`bjnp discover`：只发现一台 Canon 打印机就填入其 IP；多台则列出供选择；部署包
-未含 `bjnp` 或探测失败则写入模板，需手动填 `device_uri`。也可用
-`sudo env PAPERLINE_PRINTER_IP=<ip> sh install.sh` 直接指定、跳过探测。已存在配置时
-`install.sh` 保留不覆盖。
+`install.sh` 首次安装会运行 `bjnp discover`：只发现一台 Canon 打印机就填入
+其 IP；多台则列出供选择；没有发现（或包内没有 `bjnp`）则写入模板，需手动
+编辑 `device_uri`。可用 `PAPERLINE_PRINTER_IP=<ip>` 跳过探测。已存在的
+`/etc/paperline/paperline.toml` 会保留，不会被覆盖。
+
+查看已安装版本：
+
+```sh
+paperline --version
+```
+
+## 其他打印机
+
+paperline 不是只能打 Canon。用 `ipp://`、`socket://`、`lpd://` 或 `usb://`
+后端，配合 `[[filters]]` 过滤链把 PDF/PNG/JPEG 转成打印机原生格式。按打印机
+配置的 `document_formats`、`color_modes`、`media_sizes`、`media_types`、
+`urf_supported` 可以覆盖内置的 IPP/AirPrint 能力。完整指南和示例见
+`extending.md`。
 
 ## 运行用户与权限
 
-`paperline.service` 以专用系统用户 `paperline` 运行（`install.sh` 会自动创建），
-并启用 systemd 加固：`NoNewPrivileges`、`ProtectSystem=strict`、`PrivateTmp`、
-`PrivateDevices`、`ProtectHome`、`LimitNOFILE=65535` 等，降低远程漏洞利用影响面。
+`paperline.service` 以专用系统用户 `paperline` 运行（`install.sh` 自动创建），
+并启用 `NoNewPrivileges`、`ProtectSystem=strict`、`PrivateTmp`、
+`PrivateDevices`、`ProtectHome`、`LimitNOFILE=65535` 等加固。
 
-- `/etc/paperline/paperline.toml`：`640 root:paperline`（含 `device_uri` /
-  手改项，不 world-readable）。
+- `/etc/paperline/paperline.toml`：`640 root:paperline`（含 `device_uri` 和
+  本地修改，不 world-readable）。
 - spool `/var/spool/paperline`：属主 `paperline:paperline`。
-- 若把 `request_root` 改到非默认路径，请同步修改 `paperline.service` 的
-  `ReadWritePaths=`，否则服务无法写 spool。
-- 端口 <1024 时 service 已给 `CAP_NET_BIND_SERVICE`。
+- 若把 `request_root` 改到别处，请同步修改 service 的 `ReadWritePaths=`。
+- 端口 <1024 时由 `CAP_NET_BIND_SERVICE` 覆盖。

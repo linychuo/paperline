@@ -1,9 +1,9 @@
 [package]
 name = "paperline"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.87"
-description = "轻量打印服务器：精简打印服务 + Canon BJNP 直连"
+description = "Lightweight print server: IPP/AirPrint + Canon BJNP direct (Rust, GPL-2.0)"
 license = "GPL-2.0-or-later"
 repository = "https://github.com/linychuo/paperline"
 readme = "README.md"

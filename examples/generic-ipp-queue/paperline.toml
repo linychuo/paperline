@@ -1,0 +1,67 @@
+# Generic IPP/PostScript printer example.
+#
+# This example shows how to use paperline with a non-Canon printer:
+#   PDF/PNG/JPEG -> PostScript -> IPP backend.
+#
+# Prerequisites:
+#   - Ghostscript (gs) for PDF -> PostScript
+#   - ImageMagick (convert/magick) for PNG/JPEG -> PDF
+#   - The two wrapper scripts below installed on PATH
+#
+# The filter programs are ordinary executables: stdin = source data,
+# stdout = destination data, argv[5] = option string. Replace them with
+# your vendor's filter or a script that calls it.
+
+[server]
+listen = ["*:1631"]
+request_root = "/var/spool/paperline"
+mdns = true
+job_retries = 2
+job_timeout = 900
+
+[server.security]
+auth_type = "none"
+
+[[printers]]
+name = "office-ipp"
+# Any backend supported by paperline:
+#   ipp://host[:port]/printers/queue
+#   socket://host:9100
+#   lpd://host[:port]/queue
+#   usb:///dev/usb/lp0
+device_uri = "ipp://192.0.2.50:631/printers/office"
+info = "Generic IPP printer"
+location = "Office"
+# The printer's native format. The filter chain must end here.
+filter_target = "application/postscript"
+make_model = "Generic PostScript"
+duplex = true
+
+# Optional: override the built-in capabilities. Leave a key out to use
+# the built-in default (the Canon-friendly list).
+document_formats = ["application/pdf", "image/png", "image/jpeg"]
+document_format_default = "application/pdf"
+color_modes = ["auto", "color", "monochrome"]
+media_sizes = ["iso_a4_210x297mm", "na_letter_8.5x11in"]
+media_types = ["stationery"]
+
+# PDF -> PostScript. The wrapper reads stdin and writes stdout.
+[[filters]]
+source = "application/pdf"
+destination = "application/postscript"
+cost = 100
+program = "/usr/local/bin/paperline-pdf2ps"
+
+# PNG/JPEG -> PostScript. The wrapper converts the image to PDF first,
+# then runs Ghostscript.
+[[filters]]
+source = "image/png"
+destination = "application/postscript"
+cost = 120
+program = "/usr/local/bin/paperline-img2ps"
+
+[[filters]]
+source = "image/jpeg"
+destination = "application/postscript"
+cost = 120
+program = "/usr/local/bin/paperline-img2ps"

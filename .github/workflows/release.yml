@@ -76,6 +76,8 @@ jobs:
           install -m 644 deploy/nas/paperline.toml "$stage/"
           install -m 644 deploy/nas/paperline.service "$stage/"
           install -m 644 deploy/nas/README.md "$stage/"
+          install -m 644 docs/extending.md "$stage/extending.md"
+          install -m 644 "docs/扩展其他打印机.md" "$stage/扩展其他打印机.md"
 
           printf '%s\n' "$version" > "$stage/VERSION"
           printf 'version=%s\ncommit=%s\ntarget=aarch64-unknown-linux\n' \
@@ -154,6 +156,8 @@ jobs:
           install -m 644 deploy/nas/paperline.toml "$stage/"
           install -m 644 deploy/nas/paperline.service "$stage/"
           install -m 644 deploy/nas/README.md "$stage/"
+          install -m 644 docs/extending.md "$stage/extending.md"
+          install -m 644 "docs/扩展其他打印机.md" "$stage/扩展其他打印机.md"
 
           printf '%s\n' "$version" > "$stage/VERSION"
           printf 'version=%s\ncommit=%s\ntarget=x86_64-unknown-linux\n' \
