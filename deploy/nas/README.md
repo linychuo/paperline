@@ -61,6 +61,28 @@ printer's native format. The per-printer keys `document_formats`,
 built-in IPP/AirPrint capabilities. See `extending.md` for a complete guide
 and examples.
 
+## Security / ACL
+
+By default paperline listens on `*:1631` with no authentication. Anyone who can
+reach port 1631 can submit/cancel jobs and see job names. At minimum, add an
+ACL that allows only your LAN and localhost:
+
+```toml
+acl_order = "allow,deny"
+
+[[server.acl]]
+action = "allow"
+address = "127.0.0.0/8"
+
+[[server.acl]]
+action = "allow"
+address = "192.168.1.0/24"   # your LAN
+```
+
+Edit `/etc/paperline/paperline.toml`, then `sudo systemctl restart paperline`.
+Upgrades keep this file, so the ACL is not overwritten. If you access
+paperline from Docker/Tailscale, add those subnets too.
+
 ## Runtime user and permissions
 
 `paperline.service` runs as the dedicated system user `paperline` (created by
@@ -134,6 +156,27 @@ paperline 不是只能打 Canon。用 `ipp://`、`socket://`、`lpd://` 或 `usb
 配置的 `document_formats`、`color_modes`、`media_sizes`、`media_types`、
 `urf_supported` 可以覆盖内置的 IPP/AirPrint 能力。完整指南和示例见
 `extending.md`。
+
+## 安全 / ACL
+
+默认监听 `*:1631` 且没有认证。能访问 1631 的任何人都可以提交/取消作业、看到
+作业名。建议至少加一个只允许本机和家庭局域网的 ACL：
+
+```toml
+acl_order = "allow,deny"
+
+[[server.acl]]
+action = "allow"
+address = "127.0.0.0/8"
+
+[[server.acl]]
+action = "allow"
+address = "192.168.1.0/24"   # 你的 LAN
+```
+
+修改 `/etc/paperline/paperline.toml` 后 `sudo systemctl restart paperline`。
+升级时 `install.sh` 保留该文件，不会覆盖 ACL。若从 Docker/Tailscale 访问，
+需要把对应网段也加进 `[[server.acl]]`。
 
 ## 运行用户与权限
 

@@ -20,11 +20,15 @@ auth_user_file = "/etc/paperline/users"
 tls_certificate = "/etc/paperline/server.crt"
 tls_key = "/etc/paperline/server.key"  # 配置后强制 TLS，初始化失败会拒绝启动（不降级明文）
 
-# ACL：order 语义为 allow,deny（先允许后拒绝）或 deny,allow（先拒绝后允许）
+# ACL：allow,deny 语义下，未命中的来源默认拒绝。
+# 例：只允许本机 + 家庭局域网；Docker/Tailscale/公网来源会被拒绝。
 acl_order = "allow,deny"             # allow,deny | deny,allow
 [[server.acl]]
 action = "allow"                     # allow | deny
-address = "192.0.2.0/24"             # all | 单 IP | CIDR
+address = "127.0.0.0/8"              # 本机 CLI/管理；不放行则本机请求也会被拒
+[[server.acl]]
+action = "allow"
+address = "192.0.2.0/24"             # 改成你的 LAN 网段；all | 单 IP | CIDR
 
 [[printers]]
 name = "canon-g3800-paperline"
