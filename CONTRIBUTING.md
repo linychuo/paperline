@@ -15,7 +15,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-- MSRV: 1.87 (CI checks it).
+- MSRV: 1.88 (CI checks it).
 - Add `// SPDX-License-Identifier: GPL-2.0-or-later` to new `.rs` files.
 - Keep changes focused; add tests for new behavior.
 - For new backends/filters, see `docs/extending.md`.
