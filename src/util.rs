@@ -59,14 +59,14 @@ pub fn state_label(s: JobState) -> &'static str {
     }
 }
 
-/// Web 页面用的中文状态标签。
-pub fn state_label_zh(s: JobState) -> &'static str {
+/// Web 页面用的中英状态标签。
+pub fn state_label_web(s: JobState) -> &'static str {
     match s {
-        JobState::Pending => "排队中",
-        JobState::Processing => "打印中",
-        JobState::Completed => "完成",
-        JobState::Canceled => "已取消",
-        JobState::Aborted => "失败",
+        JobState::Pending => "排队中 / Pending",
+        JobState::Processing => "打印中 / Printing",
+        JobState::Completed => "完成 / Completed",
+        JobState::Canceled => "已取消 / Canceled",
+        JobState::Aborted => "失败 / Failed",
     }
 }
 

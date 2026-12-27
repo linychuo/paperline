@@ -54,7 +54,7 @@ service dependencies** while printing the right content to LAN printers.
 ## Quick start
 
 ```sh
-# 1) write paperline.toml (see docs/paperline.toml.example / docs/部署.md)
+# 1) write paperline.toml (see docs/configuration.md / docs/deploy.md)
 
 # 2) start the server and print
 cargo run -- serve --config <config-dir>
@@ -107,13 +107,15 @@ You can see the installed version in several places:
 
 ## Documentation
 
-- `docs/部署.md` — **NAS/arm64 deployment (start here)**
-- `docs/extending.md` — **using non-Canon printers (start here)**
-- `docs/paperline.toml.example` — configuration example
-- `docs/canon-队列配置.md` — Canon queue details
-- `docs/server.md` — architecture, IPP attributes, CLI/Web, limitations
-- `docs/bjnp.md` — Canon BJNP protocol and implementation
-- `docs/自研-Canon-数据生成.md` — Canon data chain and validation
+- `docs/deploy.md` — **deployment (start here)**
+- `docs/extending.md` — **non-Canon printers / extension guide (start here)**
+- `docs/configuration.md` — configuration reference
+- `docs/paperline.toml.example` — configuration example (Chinese comments)
+- `docs/canon-队列配置.md` (Chinese) — Canon queue details
+- `docs/server.md` (Chinese) — architecture, IPP attributes, CLI/Web, limitations
+- `docs/bjnp.md` (Chinese) — Canon BJNP protocol and implementation
+- `docs/自研-Canon-数据生成.md` (Chinese) — Canon data chain and validation
+- `examples/generic-ipp-queue/` — non-Canon printer example
 - `examples/file-queue/` — **no-printer regression**: verifies job options
 
 ## License

@@ -20,6 +20,8 @@ VERSION               # version (e.g. v0.1.0)
 BUILD_INFO            # version / commit / target
 README.md             # this file
 extending.md          # how to use non-Canon printers
+deploy.md             # full deployment guide (English)
+configuration.md      # configuration reference (English)
 ```
 
 ## Install
@@ -43,6 +45,9 @@ Canon printer it fills in its IP; if it finds several it lists them; if it
 finds none (or the package has no `bjnp`) it writes the template and you edit
 `device_uri` manually. Set `PAPERLINE_PRINTER_IP=<ip>` to skip discovery.
 An existing `/etc/paperline/paperline.toml` is kept, never overwritten.
+
+See `deploy.md` and `configuration.md` for the full deployment and
+configuration reference.
 
 ## Version
 
@@ -118,6 +123,8 @@ VERSION               # 版本号（如 v0.1.0）
 BUILD_INFO            # 版本 / commit / target
 README.md             # 本文件
 extending.md          # 非 Canon 打印机接入指南
+deploy.md             # 完整部署指南（英文）
+configuration.md      # 配置参考（英文）
 ```
 
 ## 安装
@@ -140,6 +147,8 @@ sha256sum -c SHA256SUMS
 其 IP；多台则列出供选择；没有发现（或包内没有 `bjnp`）则写入模板，需手动
 编辑 `device_uri`。可用 `PAPERLINE_PRINTER_IP=<ip>` 跳过探测。已存在的
 `/etc/paperline/paperline.toml` 会保留，不会被覆盖。
+
+完整部署和配置说明见 `deploy.md` 和 `configuration.md`。
 
 ## 版本
 

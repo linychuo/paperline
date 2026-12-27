@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use crate::config::Config;
 use crate::jobs::{JobState, JobStore};
 use crate::prefs::{Prefs, UserPref};
-use crate::util::{duration_label, epoch_to_string, escape_html, human_bytes, state_label_zh};
+use crate::util::{duration_label, epoch_to_string, escape_html, human_bytes, state_label_web};
 
 /// 取 URL 的 `scheme://` 之后部分。
 fn url_authority(v: &str) -> &str {
@@ -128,8 +128,11 @@ pub fn handle(
                     let (copies, options) = match attrs.to_options_for(p) {
                         Ok(v) => v,
                         Err(e) => {
-                            let html =
-                                render_index_with_flash(cfg, jobs, &format!("选项不支持：{e}"));
+                            let html = render_index_with_flash(
+                                cfg,
+                                jobs,
+                                &format!("选项不支持 / Unsupported options: {e}"),
+                            );
                             return Some((200, "text/html; charset=utf-8", html.into_bytes()));
                         }
                     };
@@ -169,7 +172,7 @@ pub fn handle(
                             if let Err(e) = snapshot.save(spool_dir) {
                                 eprintln!("paperline: 保存打印偏好失败: {e}");
                             }
-                            format!("已提交作业 #{id}")
+                            format!("已提交作业 / Job submitted #{id}")
                         }
                         Err((_status, e)) => format!("无法提交：{e}"),
                     }
@@ -205,11 +208,11 @@ pub fn handle(
                         })
                         .unwrap_or(true);
                     if !owner_ok {
-                        format!("#{id} 无法取消（打印机不匹配）")
+                        format!("#{id} 无法取消 / Cannot cancel (printer mismatch)")
                     } else if store.cancel(id) {
-                        format!("已取消作业 #{id}")
+                        format!("已取消作业 / Job canceled #{id}")
                     } else {
-                        format!("#{id} 无法取消（不存在或已完成）")
+                        format!("#{id} 无法取消 / Cannot cancel (missing or already finished)")
                     }
                 }
                 None => "缺少 job-id".to_string(),
@@ -252,7 +255,7 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
     let head = format!(
         "<!DOCTYPE html><html lang=\"zh\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-         <title>打印机 {}</title><style>{}</style></head><body>",
+         <title>打印机 / Printer {}</title><style>{}</style></head><body>",
         escape_html(name),
         INDEX_CSS
     );
@@ -260,7 +263,7 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
         Some(p) => p,
         None => {
             return format!(
-                "{head}<h1>未找到打印机：{}</h1><p><a href=\"/\">← 返回首页</a></p></body></html>",
+                "{head}<h1>未找到打印机 / Printer not found: {}</h1><p><a href=\"/\">← 返回首页 / Back</a></p></body></html>",
                 escape_html(name)
             );
         }
@@ -288,7 +291,7 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
                 "<form class=\"inline\" method=\"post\" action=\"/cancel\">\
                  <input type=\"hidden\" name=\"job-id\" value=\"{}\">\
                  <input type=\"hidden\" name=\"printer\" value=\"{}\">\
-                 <button type=\"submit\">取消</button></form>",
+                 <button type=\"submit\">取消 / Cancel</button></form>",
                 j.id, j.printer
             )
         } else {
@@ -309,7 +312,7 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
             "<tr><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             j.id,
             escape_html(&j.name),
-            state_label_zh(j.state),
+            state_label_web(j.state),
             escape_html(&j.document_format),
             color,
             size,
@@ -320,21 +323,21 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
         ));
     }
     if rows.is_empty() {
-        rows = "<tr><td colspan=\"10\">暂无作业</td></tr>".into();
+        rows = "<tr><td colspan=\"10\">暂无作业 / No jobs</td></tr>".into();
     }
 
     format!(
-        "{head}<h1>{}</h1><p><a href=\"/\">← 返回首页</a></p>\
+        "{head}<h1>{}</h1><p><a href=\"/\">← 返回首页 / Back</a></p>\
          <table class=\"cards\"><tbody>\
-         <tr><th>说明</th><td>{}</td></tr>\
-         <tr><th>位置</th><td>{}</td></tr>\
-         <tr><th>设备</th><td><code>{}</code></td></tr>\
-         <tr><th>型号</th><td>{}</td></tr>\
-         <tr><th>状态</th><td>{}</td></tr>\
-         <tr><th>接受作业</th><td>{}</td></tr>\
+         <tr><th>说明 / Info</th><td>{}</td></tr>\
+         <tr><th>位置 / Location</th><td>{}</td></tr>\
+         <tr><th>设备 / Device</th><td><code>{}</code></td></tr>\
+         <tr><th>型号 / Model</th><td>{}</td></tr>\
+         <tr><th>状态 / State</th><td>{}</td></tr>\
+         <tr><th>接受作业 / Accepting</th><td>{}</td></tr>\
          </tbody></table>\
-         <h2>作业</h2>\
-         <table><thead><tr><th>#</th><th>名称</th><th>状态</th><th>格式</th><th>颜色</th><th>大小</th><th>时间</th><th>耗时</th><th>原因</th><th>操作</th></tr></thead>\
+         <h2>作业 / Jobs</h2>\
+         <table><thead><tr><th>#</th><th>名称 / Name</th><th>状态 / State</th><th>格式 / Format</th><th>颜色 / Color</th><th>大小 / Size</th><th>时间 / Time</th><th>耗时 / Duration</th><th>原因 / Reason</th><th>操作 / Action</th></tr></thead>\
          <tbody>{}</tbody></table>\
          {}</body></html>",
         escape_html(&p.name),
@@ -343,7 +346,7 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str) -> String {
         escape_html(device),
         escape_html(make_model),
         escape_html(&p.state),
-        if p.accepting { "是" } else { "否" },
+        if p.accepting { "是 / Yes" } else { "否 / No" },
         rows,
         TS_JS
     )
@@ -374,8 +377,8 @@ fn color_label(options: &str) -> &'static str {
     let gray = options.contains("ColorModel=Gray") || options.contains("CNGrayscale=True");
     let color = options.contains("ColorModel=RGB") || options.contains("CNGrayscale=False");
     match (gray, color) {
-        (true, _) => "黑白",
-        (false, true) => "彩色",
+        (true, _) => "黑白 / Mono",
+        (false, true) => "彩色 / Color",
         _ => "-",
     }
 }
@@ -384,7 +387,7 @@ fn color_label(options: &str) -> &'static str {
 fn error_cell(err: Option<&str>) -> String {
     match err {
         Some(e) if !e.trim().is_empty() => format!(
-            "<details class=\"err\"><summary>查看原因</summary><code>{}</code></details>",
+            "<details class=\"err\"><summary>查看原因 / Show reason</summary><code>{}</code></details>",
             escape_html(e)
         ),
         _ => "-".to_string(),
@@ -430,7 +433,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
             escape_html(p.info.as_deref().unwrap_or("")),
             escape_html(p.device_uri.as_deref().unwrap_or("-")),
             escape_html(&p.state),
-            if p.accepting { "是" } else { "否" },
+            if p.accepting { "是 / Yes" } else { "否 / No" },
             q
         ));
     }
@@ -438,7 +441,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
     // 作业表格行
     let mut job_rows = String::new();
     if all.is_empty() {
-        job_rows.push_str("<tr><td colspan=\"11\">暂无作业</td></tr>");
+        job_rows.push_str("<tr><td colspan=\"11\">暂无作业 / No jobs</td></tr>");
     }
     for j in all.iter().rev() {
         let secs = j
@@ -452,7 +455,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
                 "<form class=\"inline\" method=\"post\" action=\"/cancel\">\
                  <input type=\"hidden\" name=\"job-id\" value=\"{}\">\
                  <input type=\"hidden\" name=\"printer\" value=\"{}\">\
-                 <button type=\"submit\">取消</button></form>",
+                 <button type=\"submit\">取消 / Cancel</button></form>",
                 j.id, j.printer
             )
         } else {
@@ -474,7 +477,7 @@ fn render_index_with_flash(cfg: &Config, jobs: &Mutex<JobStore>, flash: &str) ->
             j.id,
             escape_html(&j.name),
             escape_html(&j.printer),
-            state_label_zh(j.state),
+            state_label_web(j.state),
             escape_html(&j.document_format),
             color,
             size,
@@ -754,15 +757,15 @@ mod tests {
             Some("bjnp 发送失败：connection closed".into()),
         );
         let html = render_index(&cfg, &jobs);
-        assert!(html.contains("<th>原因</th>"), "表头应有原因列");
-        assert!(html.contains("<th>耗时</th>"), "表头应有耗时列");
-        assert!(html.contains("<th>大小</th>"), "表头应有大小列");
-        assert!(html.contains("<th>颜色</th>"), "表头应有颜色列");
+        assert!(html.contains("<th>原因 / Reason</th>"), "表头应有原因列");
+        assert!(html.contains("<th>耗时 / Duration</th>"), "表头应有耗时列");
+        assert!(html.contains("<th>大小 / Size</th>"), "表头应有大小列");
+        assert!(html.contains("<th>颜色 / Color</th>"), "表头应有颜色列");
         assert!(html.contains("1 B"), "应显示文档大小");
-        assert!(html.contains("失败"), "状态应为中文");
+        assert!(html.contains("失败 / Failed"), "状态应为中英");
         assert!(html.contains("bjnp 发送失败"));
         assert!(html.contains("<details"), "原因应默认折叠");
-        assert!(html.contains("查看原因"));
+        assert!(html.contains("查看原因 / Show reason"));
         assert!(html.contains("data-epoch="), "时间应带 data-epoch");
         assert!(html.contains("toLocaleString"), "应有本地时区脚本");
     }
@@ -771,11 +774,11 @@ mod tests {
     fn color_labels_from_options() {
         assert_eq!(
             color_label("PageSize=A4 ColorModel=Gray CNGrayscale=True Duplex=None"),
-            "黑白"
+            "黑白 / Mono"
         );
         assert_eq!(
             color_label("PageSize=A4 ColorModel=RGB CNGrayscale=False Duplex=None"),
-            "彩色"
+            "彩色 / Color"
         );
         assert_eq!(color_label("PageSize=A4"), "-");
     }

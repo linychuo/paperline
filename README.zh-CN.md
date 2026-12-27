@@ -99,6 +99,8 @@ Release workflow 会构建 aarch64 / x86_64 安装包并自动创建 GitHub Rele
 
 - `docs/部署.md` —— **NAS/arm64 部署（先看）**
 - `docs/扩展其他打印机.md` —— **接入非 Canon 打印机（先看）**
+- `docs/deploy.md` —— Deployment guide (English)
+- `docs/configuration.md` —— Configuration reference (English)
 - `docs/extending.md` —— Extension guide (English)
 - `docs/paperline.toml.example` —— 配置示例
 - `docs/canon-队列配置.md` —— 队列配置细节

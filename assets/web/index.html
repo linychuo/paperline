@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -11,59 +11,59 @@
 
   <div class="topbar">
     <h1>paperline</h1>
-    <span class="sub">打印服务器</span>
+    <span class="sub">打印服务器 / Print server</span>
     <span class="version">v{{version}}</span>
   </div>
 
   {{flash}}
 
   <div class="card">
-    <h2>打印</h2>
+    <h2>打印 / Print</h2>
     <form method="post" action="/print" enctype="multipart/form-data">
-      <label>打印机 <select name="printer">{{printers}}</select></label>
-      <label>文件 <input type="file" name="file" required></label>
-      <label>作业名 <input type="text" name="title" placeholder="可选"></label>
-      <label>份数 <input type="number" name="copies" min="1" value="1"></label>
-      <label>颜色 <select name="color-mode">
-        <option value="">自动</option>
-        <option value="color">彩色</option>
-        <option value="monochrome">黑白</option>
+      <label>打印机 / Printer <select name="printer">{{printers}}</select></label>
+      <label>文件 / File <input type="file" name="file" required></label>
+      <label>作业名 / Job name <input type="text" name="title" placeholder="可选 / optional"></label>
+      <label>份数 / Copies <input type="number" name="copies" min="1" value="1"></label>
+      <label>颜色 / Color <select name="color-mode">
+        <option value="">自动 / Auto</option>
+        <option value="color">彩色 / Color</option>
+        <option value="monochrome">黑白 / Mono</option>
       </select></label>
-      <label>纸张 <select name="media">
+      <label>纸张 / Media <select name="media">
         <option value="iso_a4_210x297mm">A4</option>
         <option value="na_letter_8.5x11in">Letter</option>
       </select></label>
-      <label>纸型 <select name="media-type">
-        <option value="">普通</option>
-        <option value="stationery">普通纸</option>
-        <option value="photographic-glossy">光面</option>
-        <option value="luster">绒面</option>
-        <option value="semigloss">半光</option>
+      <label>纸型 / Media type <select name="media-type">
+        <option value="">普通 / Auto</option>
+        <option value="stationery">普通纸 / Stationery</option>
+        <option value="photographic-glossy">光面 / Glossy</option>
+        <option value="luster">绒面 / Luster</option>
+        <option value="semigloss">半光 / Semigloss</option>
       </select></label>
-      <label>单双面 <select name="sides">
-        <option value="one-sided">单面</option>
-        <option value="two-sided-long-edge">双面（长边）</option>
-        <option value="two-sided-short-edge">双面（短边）</option>
+      <label>单双面 / Sides <select name="sides">
+        <option value="one-sided">单面 / One-sided</option>
+        <option value="two-sided-long-edge">双面（长边）/ Two-sided long-edge</option>
+        <option value="two-sided-short-edge">双面（短边）/ Two-sided short-edge</option>
       </select></label>
-      <button type="submit">提交打印</button>
+      <button type="submit">提交打印 / Print</button>
     </form>
   </div>
 
   <div class="card">
-    <h2>打印机</h2>
+    <h2>打印机 / Printers</h2>
     <table>
-      <tr><th>名称</th><th>信息</th><th>设备</th><th>状态</th><th>接受</th><th>未完成作业</th></tr>
+      <tr><th>名称 / Name</th><th>信息 / Info</th><th>设备 / Device</th><th>状态 / State</th><th>接受 / Accepting</th><th>未完成 / Pending</th></tr>
       {{printer_rows}}
     </table>
   </div>
 
   <div class="card">
-    <h2>作业</h2>
+    <h2>作业 / Jobs</h2>
     <table>
-      <tr><th>ID</th><th>名称</th><th>打印机</th><th>状态</th><th>格式</th><th>颜色</th><th>大小</th><th>提交时间</th><th>耗时</th><th>原因</th><th>操作</th></tr>
+      <tr><th>ID</th><th>名称 / Name</th><th>打印机 / Printer</th><th>状态 / State</th><th>格式 / Format</th><th>颜色 / Color</th><th>大小 / Size</th><th>提交时间 / Submitted</th><th>耗时 / Duration</th><th>原因 / Reason</th><th>操作 / Action</th></tr>
       {{job_rows}}
     </table>
-    <p class="muted">共 {{total}} 个作业，其中 {{pending}} 个未完成。</p>
+    <p class="muted">共 / Total {{total}} jobs, {{pending}} pending.</p>
   </div>
 
 </div>

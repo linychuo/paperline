@@ -10,6 +10,10 @@ permissions:
 
 env:
   ZIG_VERSION: "0.16.0"
+  CARGO_ZIGBUILD_VERSION: "0.25.1"
+  # 固定 PDFium 版本，保证发布包可复现；BUILD_INFO 会记录该 tag。
+  PDFIUM_TAG: "chromium/8230"
+  PDFIUM_TAG_ENCODED: "chromium%2F8230"
 
 jobs:
   build-aarch64:
@@ -33,7 +37,7 @@ jobs:
           "$HOME/zig/zig" version
 
       - name: Install cargo-zigbuild
-        run: cargo install cargo-zigbuild --locked
+        run: cargo install cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}" --locked
 
       - name: Build musl static binaries
         run: >-
@@ -51,7 +55,7 @@ jobs:
         run: |
           rm -rf /tmp/pdfium && mkdir -p /tmp/pdfium
           curl -fsSL -o /tmp/pdfium.tgz \
-            https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-arm64.tgz
+            https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG_ENCODED}/pdfium-linux-arm64.tgz
           tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
 
       - name: Assemble package
@@ -78,10 +82,12 @@ jobs:
           install -m 644 deploy/nas/README.md "$stage/"
           install -m 644 docs/extending.md "$stage/extending.md"
           install -m 644 "docs/扩展其他打印机.md" "$stage/扩展其他打印机.md"
+          install -m 644 docs/deploy.md "$stage/deploy.md"
+          install -m 644 docs/configuration.md "$stage/configuration.md"
 
           printf '%s\n' "$version" > "$stage/VERSION"
-          printf 'version=%s\ncommit=%s\ntarget=aarch64-unknown-linux\n' \
-            "$version" "$GITHUB_SHA" > "$stage/BUILD_INFO"
+          printf 'version=%s\ncommit=%s\ntarget=aarch64-unknown-linux\npdfium=%s\ncargo-zigbuild=%s\n' \
+            "$version" "$GITHUB_SHA" "$PDFIUM_TAG" "$CARGO_ZIGBUILD_VERSION" > "$stage/BUILD_INFO"
 
           tar -czf "paperline-${version}-aarch64.tar.gz" -C "$stage" .
           sha256sum "paperline-${version}-aarch64.tar.gz"
@@ -113,7 +119,7 @@ jobs:
           "$HOME/zig/zig" version
 
       - name: Install cargo-zigbuild
-        run: cargo install cargo-zigbuild --locked
+        run: cargo install cargo-zigbuild --version "${CARGO_ZIGBUILD_VERSION}" --locked
 
       - name: Build musl static binaries
         run: >-
@@ -131,7 +137,7 @@ jobs:
         run: |
           rm -rf /tmp/pdfium && mkdir -p /tmp/pdfium
           curl -fsSL -o /tmp/pdfium.tgz \
-            https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz
+            https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG_ENCODED}/pdfium-linux-x64.tgz
           tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
 
       - name: Assemble package
@@ -158,10 +164,12 @@ jobs:
           install -m 644 deploy/nas/README.md "$stage/"
           install -m 644 docs/extending.md "$stage/extending.md"
           install -m 644 "docs/扩展其他打印机.md" "$stage/扩展其他打印机.md"
+          install -m 644 docs/deploy.md "$stage/deploy.md"
+          install -m 644 docs/configuration.md "$stage/configuration.md"
 
           printf '%s\n' "$version" > "$stage/VERSION"
-          printf 'version=%s\ncommit=%s\ntarget=x86_64-unknown-linux\n' \
-            "$version" "$GITHUB_SHA" > "$stage/BUILD_INFO"
+          printf 'version=%s\ncommit=%s\ntarget=x86_64-unknown-linux\npdfium=%s\ncargo-zigbuild=%s\n' \
+            "$version" "$GITHUB_SHA" "$PDFIUM_TAG" "$CARGO_ZIGBUILD_VERSION" > "$stage/BUILD_INFO"
 
           tar -czf "paperline-${version}-x86_64.tar.gz" -C "$stage" .
           sha256sum "paperline-${version}-x86_64.tar.gz"
