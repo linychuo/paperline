@@ -35,6 +35,7 @@ use std::path::PathBuf;
 pub fn usage() {
     eprintln!(
         "用法:\n  \
+         paperline --version\n  \
          paperline serve [--config DIR]\n  \
          paperline check-config [--config DIR]\n  \
          paperline status [--server HOST:PORT]\n  \
@@ -81,7 +82,7 @@ fn find_command(raw: &[String], known: &[&str]) -> Option<usize> {
     let mut i = 0usize;
     while i < raw.len() {
         let a = raw[i].as_str();
-        if a == "--help" || a == "-h" {
+        if a == "--help" || a == "-h" || a == "--version" || a == "-V" {
             return Some(i);
         }
         if a.starts_with('-') {
@@ -123,6 +124,11 @@ pub fn run() {
 
     if cmd == "--help" || cmd == "-h" || cmd == "help" {
         usage();
+        return;
+    }
+
+    if cmd == "--version" || cmd == "-V" {
+        println!("paperline {}", env!("CARGO_PKG_VERSION"));
         return;
     }
 

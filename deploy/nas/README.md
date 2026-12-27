@@ -1,28 +1,40 @@
-# NAS 部署包（arm64）
+# paperline 部署包
 
-`docs/部署.md` 的完整说明在此。目录内容：
+`docs/部署.md` 的完整说明在此。Release 页面提供版本化安装包：
+
+- `paperline-<version>-aarch64.tar.gz`：arm64 NAS / Raspberry Pi / 大多数 ARM NAS
+- `paperline-<version>-x86_64.tar.gz`：x86_64 Linux
+
+解压后目录内容：
 
 ```
-install.sh            # 在 NAS 上用 sudo 执行
-paperline.toml        # 配置模板（部署时把 device_uri 的 <printer-host> 换成打印机 mDNS 名或 IP；duplex 按需改）
+install.sh            # 安装脚本（sudo sh install.sh）
+paperline.toml        # 配置模板（首次安装自动探测打印机；已存在配置时保留）
 paperline.service     # systemd 单元
-paperline             # 二进制（需自行放入，或用 CI 产物 / tar.gz）
-img2raster pdf2raster canonij
-bjnp                  # 打印机探测工具（install.sh 首次安装时自动发现打印机；可选）
-lib/libpdfium.so      # arm64 PDFium（需自行放入）
+paperline             # 主程序
+img2raster            # 图片 → raster
+pdf2raster            # PDF → raster（dlopen libpdfium.so）
+canonij               # raster → Canon IJ
+bjnp                  # 打印机探测工具（可选）
+lib/libpdfium.so      # 对应架构的 PDFium
+VERSION               # 版本号（如 v0.1.0）
+BUILD_INFO            # 版本 / commit / target
 ```
 
-二进制来源：
+## 安装
 
-- `paperline` / `img2raster` / `canonij` / `bjnp`：`scripts/build-aarch64.sh`
-  （musl 静态）；
-- `pdf2raster`：`cargo zigbuild --release --target aarch64-unknown-linux-gnu`
-  （glibc 动态，运行时 `dlopen libpdfium.so`）；
-- `lib/libpdfium.so`：`bblanchon/pdfium-binaries` 的
-  `pdfium-linux-arm64.tgz`。
+```sh
+tar -xzf paperline-v0.1.0-aarch64.tar.gz -C paperline-dist
+cd paperline-dist
+sudo sh install.sh
+systemctl status paperline
+```
 
-仓库不跟踪二进制与 `libpdfium.so`（`.gitignore` 忽略 `*.so`）；打 tag 时
-CI 会产出 `paperline-aarch64.tar.gz`（含全部二进制与 lib）。
+校验下载完整性（在 Release 页面下载的 `SHA256SUMS` 所在目录执行）：
+
+```sh
+sha256sum -c SHA256SUMS
+```
 
 `install.sh` 首次安装（`/etc/paperline/paperline.toml` 不存在）时会自动运行
 `bjnp discover`：只发现一台 Canon 打印机就填入其 IP；多台则列出供选择；部署包

@@ -46,6 +46,33 @@ cargo run -- print test.png --printer canon-g3800-paperline
 cargo run --bin bjnp -- discover
 ```
 
+## Release 安装包
+
+打 tag 后 CI 会构建版本化安装包，直接在 [Releases](https://github.com/linychuo/paperline/releases) 下载：
+
+- `paperline-<version>-aarch64.tar.gz`：arm64 NAS / Raspberry Pi
+- `paperline-<version>-x86_64.tar.gz`：x86_64 Linux
+
+安装：
+
+```sh
+tar -xzf paperline-v0.1.0-aarch64.tar.gz -C paperline-dist
+cd paperline-dist
+sudo sh install.sh
+```
+
+包内包含二进制、`lib/libpdfium.so`、`install.sh`、配置模板、systemd 单元、
+`VERSION`、`BUILD_INFO`。已安装版本可用 `paperline --version` 查看。
+
+## 发布新版本
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+Release workflow 会构建 aarch64 / x86_64 安装包并自动创建 GitHub Release。
+
 ## 文档
 
 - `docs/部署.md` —— **NAS/arm64 部署（先看）**

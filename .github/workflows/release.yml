@@ -8,67 +8,205 @@ on:
 permissions:
   contents: write
 
+env:
+  ZIG_VERSION: "0.16.0"
+
 jobs:
-  arm64:
-    name: paperline aarch64（5 个二进制 + libpdfium）
+  build-aarch64:
+    name: package aarch64
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl, aarch64-unknown-linux-gnu
+          targets: aarch64-unknown-linux-musl,aarch64-unknown-linux-gnu
 
-      # zig 提供 aarch64 的 C 工具链/链接器（ring 需要）
-      - name: 安装 zig
+      - name: Install zig
         run: |
           mkdir -p "$HOME/zig"
-          curl -fsSL https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz \
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
             | tar -xJ -C "$HOME/zig" --strip-components=1
           echo "$HOME/zig" >> "$GITHUB_PATH"
           "$HOME/zig/zig" version
 
-      - name: 安装 cargo-zigbuild
+      - name: Install cargo-zigbuild
         run: cargo install cargo-zigbuild --locked
 
-      # 静态 musl：无 dlopen 需求
-      - name: 构建 musl 静态（paperline/img2raster/canonij/bjnp）
+      - name: Build musl static binaries
         run: >-
-          cargo zigbuild --release --target aarch64-unknown-linux-musl
+          cargo zigbuild --release
+          --target aarch64-unknown-linux-musl
           --bin paperline --bin img2raster --bin canonij --bin bjnp
 
-      # pdf2raster 运行时要 dlopen libpdfium.so，必须 glibc 动态
-      - name: 构建 glibc 动态（pdf2raster）
-        run: cargo zigbuild --release --target aarch64-unknown-linux-gnu --bin pdf2raster
+      - name: Build glibc pdf2raster
+        run: >-
+          cargo zigbuild --release
+          --target aarch64-unknown-linux-gnu
+          --bin pdf2raster
 
-      - name: 下载 arm64 PDFium
+      - name: Download PDFium (arm64)
         run: |
-          mkdir -p /tmp/pdfium
+          rm -rf /tmp/pdfium && mkdir -p /tmp/pdfium
           curl -fsSL -o /tmp/pdfium.tgz \
             https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-arm64.tgz
           tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
-          ls -la /tmp/pdfium/lib
 
-      - name: 组装部署包
+      - name: Assemble package
         run: |
-          # 摊平布局：解压后直接是 deploy/nas 的目录形态，install.sh 可直接用。
-          rm -rf stage && mkdir -p stage/lib
-          install -m 755 target/aarch64-unknown-linux-musl/release/paperline stage/
-          install -m 755 target/aarch64-unknown-linux-musl/release/img2raster stage/
-          install -m 755 target/aarch64-unknown-linux-musl/release/canonij stage/
-          install -m 755 target/aarch64-unknown-linux-musl/release/bjnp stage/
-          install -m 755 target/aarch64-unknown-linux-gnu/release/pdf2raster stage/
-          install -m 644 /tmp/pdfium/lib/libpdfium.so stage/lib/
-          tar -czf paperline-aarch64.tar.gz -C stage .
-          tar -tzf paperline-aarch64.tar.gz
+          set -eu
+          version="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            version="0.0.0-${GITHUB_SHA::7}"
+          fi
+          stage="paperline-${version}-aarch64"
+          rm -rf "$stage"
+          mkdir -p "$stage/lib"
 
-      - uses: actions/upload-artifact@v4
+          install -m 755 target/aarch64-unknown-linux-musl/release/paperline "$stage/"
+          install -m 755 target/aarch64-unknown-linux-musl/release/img2raster "$stage/"
+          install -m 755 target/aarch64-unknown-linux-musl/release/canonij "$stage/"
+          install -m 755 target/aarch64-unknown-linux-musl/release/bjnp "$stage/"
+          install -m 755 target/aarch64-unknown-linux-gnu/release/pdf2raster "$stage/"
+          install -m 644 /tmp/pdfium/lib/libpdfium.so "$stage/lib/"
+
+          install -m 755 deploy/nas/install.sh "$stage/"
+          install -m 644 deploy/nas/paperline.toml "$stage/"
+          install -m 644 deploy/nas/paperline.service "$stage/"
+          install -m 644 deploy/nas/README.md "$stage/"
+
+          printf '%s\n' "$version" > "$stage/VERSION"
+          printf 'version=%s\ncommit=%s\ntarget=aarch64-unknown-linux\n' \
+            "$version" "$GITHUB_SHA" > "$stage/BUILD_INFO"
+
+          tar -czf "paperline-${version}-aarch64.tar.gz" -C "$stage" .
+          sha256sum "paperline-${version}-aarch64.tar.gz"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
         with:
           name: paperline-aarch64
-          path: paperline-aarch64.tar.gz
+          path: paperline-*.tar.gz
 
-      - name: 附到 Release
-        if: startsWith(github.ref, 'refs/tags/')
+  build-x86_64:
+    name: package x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install Rust targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,x86_64-unknown-linux-gnu
+
+      - name: Install zig
+        run: |
+          mkdir -p "$HOME/zig"
+          curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-x86_64-linux-${ZIG_VERSION}.tar.xz" \
+            | tar -xJ -C "$HOME/zig" --strip-components=1
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+          "$HOME/zig/zig" version
+
+      - name: Install cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+
+      - name: Build musl static binaries
+        run: >-
+          cargo zigbuild --release
+          --target x86_64-unknown-linux-musl
+          --bin paperline --bin img2raster --bin canonij --bin bjnp
+
+      - name: Build glibc pdf2raster
+        run: >-
+          cargo zigbuild --release
+          --target x86_64-unknown-linux-gnu
+          --bin pdf2raster
+
+      - name: Download PDFium (x86_64)
+        run: |
+          rm -rf /tmp/pdfium && mkdir -p /tmp/pdfium
+          curl -fsSL -o /tmp/pdfium.tgz \
+            https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-x64.tgz
+          tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
+
+      - name: Assemble package
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            version="0.0.0-${GITHUB_SHA::7}"
+          fi
+          stage="paperline-${version}-x86_64"
+          rm -rf "$stage"
+          mkdir -p "$stage/lib"
+
+          install -m 755 target/x86_64-unknown-linux-musl/release/paperline "$stage/"
+          install -m 755 target/x86_64-unknown-linux-musl/release/img2raster "$stage/"
+          install -m 755 target/x86_64-unknown-linux-musl/release/canonij "$stage/"
+          install -m 755 target/x86_64-unknown-linux-musl/release/bjnp "$stage/"
+          install -m 755 target/x86_64-unknown-linux-gnu/release/pdf2raster "$stage/"
+          install -m 644 /tmp/pdfium/lib/libpdfium.so "$stage/lib/"
+
+          install -m 755 deploy/nas/install.sh "$stage/"
+          install -m 644 deploy/nas/paperline.toml "$stage/"
+          install -m 644 deploy/nas/paperline.service "$stage/"
+          install -m 644 deploy/nas/README.md "$stage/"
+
+          printf '%s\n' "$version" > "$stage/VERSION"
+          printf 'version=%s\ncommit=%s\ntarget=x86_64-unknown-linux\n' \
+            "$version" "$GITHUB_SHA" > "$stage/BUILD_INFO"
+
+          tar -czf "paperline-${version}-x86_64.tar.gz" -C "$stage" .
+          sha256sum "paperline-${version}-x86_64.tar.gz"
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: paperline-x86_64
+          path: paperline-*.tar.gz
+
+  release:
+    name: create release
+    needs: [build-aarch64, build-x86_64]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum ./*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: paperline-aarch64.tar.gz
+          tag_name: ${{ github.ref_name }}
+          name: paperline ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          body: |
+            ## 安装
+
+            ```sh
+            tar -xzf paperline-${{ github.ref_name }}-<arch>.tar.gz -C paperline-dist
+            cd paperline-dist
+            sudo sh install.sh
+            systemctl status paperline
+            ```
+
+            - `aarch64`：arm64 NAS / Raspberry Pi / 大多数 ARM NAS
+            - `x86_64`：x86_64 Linux
+
+            包内包含 `VERSION`、`BUILD_INFO`、`install.sh`、`paperline.toml`、
+            `paperline.service`、`lib/libpdfium.so`。`SHA256SUMS` 用于校验下载完整性。

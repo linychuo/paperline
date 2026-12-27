@@ -1,14 +1,12 @@
 #!/bin/sh
-# 在 NAS 上安装 paperline（需 root）。
+# 安装 paperline（需 root）。
 #
-# 前置：把部署包（二进制 + lib/ + 本脚本 + paperline.toml + paperline.service）
-# 放到 NAS 同一目录，然后：
+# 用法：解压对应架构的 Release 安装包后，在包目录执行：
 #   sudo sh install.sh
 #
-# 二进制来源：
-#   - paperline/img2raster/canonij/bjnp: scripts/build-aarch64.sh（musl 静态）
-#   - pdf2raster: aarch64-unknown-linux-gnu（glibc 动态，需 dlopen libpdfium.so）
-#   - lib/libpdfium.so: bblanchon/pdfium-binaries 的 pdfium-linux-arm64.tgz
+# 包内应包含：paperline / img2raster / pdf2raster / canonij / bjnp、
+# lib/libpdfium.so、paperline.toml、paperline.service、VERSION、BUILD_INFO。
+# 对应架构的二进制由 Release workflow 构建；本地构建见 scripts/build-aarch64.sh。
 set -eu
 cd "$(dirname "$0")"
 D=/opt/paperline
@@ -16,8 +14,7 @@ D=/opt/paperline
 # 部署包必须包含二进制与 libpdfium.so（见 deploy/nas/README.md）。
 for f in paperline img2raster pdf2raster canonij lib/libpdfium.so; do
     if [ ! -e "$f" ]; then
-        echo "缺少 $f：请先用 scripts/build-aarch64.sh 构建，并从" >&2
-        echo "bblanchon/pdfium-binaries 下载 pdfium-linux-arm64.tgz 放入 lib/" >&2
+        echo "缺少 $f：安装包不完整，请重新下载对应架构的 Release 包。" >&2
         exit 1
     fi
 done
@@ -35,7 +32,7 @@ if command -v file >/dev/null 2>&1; then
             if [ -e "$b" ] && ! file -b "$b" 2>/dev/null | grep -q "$want"; then
                 echo "[!] 架构不匹配：宿主机 $(uname -m) 期望 $want，但 $b 不符：" >&2
                 file -b "$b" >&2
-                echo "    请用 scripts/build-aarch64.sh 重新构建对应架构" >&2
+                echo "    请下载与 $(uname -m) 匹配的 Release 包（aarch64 / x86_64）" >&2
                 exit 1
             fi
         done
