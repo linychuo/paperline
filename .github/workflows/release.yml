@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  arm64:
+    name: paperline aarch64（5 个二进制 + libpdfium）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl, aarch64-unknown-linux-gnu
+
+      # zig 提供 aarch64 的 C 工具链/链接器（ring 需要）
+      - name: 安装 zig
+        run: |
+          mkdir -p "$HOME/zig"
+          curl -fsSL https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz \
+            | tar -xJ -C "$HOME/zig" --strip-components=1
+          echo "$HOME/zig" >> "$GITHUB_PATH"
+          "$HOME/zig/zig" version
+
+      - name: 安装 cargo-zigbuild
+        run: cargo install cargo-zigbuild --locked
+
+      # 静态 musl：无 dlopen 需求
+      - name: 构建 musl 静态（paperline/img2raster/canonij/bjnp）
+        run: >-
+          cargo zigbuild --release --target aarch64-unknown-linux-musl
+          --bin paperline --bin img2raster --bin canonij --bin bjnp
+
+      # pdf2raster 运行时要 dlopen libpdfium.so，必须 glibc 动态
+      - name: 构建 glibc 动态（pdf2raster）
+        run: cargo zigbuild --release --target aarch64-unknown-linux-gnu --bin pdf2raster
+
+      - name: 下载 arm64 PDFium
+        run: |
+          mkdir -p /tmp/pdfium
+          curl -fsSL -o /tmp/pdfium.tgz \
+            https://github.com/bblanchon/pdfium-binaries/releases/latest/download/pdfium-linux-arm64.tgz
+          tar -xzf /tmp/pdfium.tgz -C /tmp/pdfium
+          ls -la /tmp/pdfium/lib
+
+      - name: 组装部署包
+        run: |
+          # 摊平布局：解压后直接是 deploy/nas 的目录形态，install.sh 可直接用。
+          rm -rf stage && mkdir -p stage/lib
+          install -m 755 target/aarch64-unknown-linux-musl/release/paperline stage/
+          install -m 755 target/aarch64-unknown-linux-musl/release/img2raster stage/
+          install -m 755 target/aarch64-unknown-linux-musl/release/canonij stage/
+          install -m 755 target/aarch64-unknown-linux-musl/release/bjnp stage/
+          install -m 755 target/aarch64-unknown-linux-gnu/release/pdf2raster stage/
+          install -m 644 /tmp/pdfium/lib/libpdfium.so stage/lib/
+          tar -czf paperline-aarch64.tar.gz -C stage .
+          tar -tzf paperline-aarch64.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paperline-aarch64
+          path: paperline-aarch64.tar.gz
+
+      - name: 附到 Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: paperline-aarch64.tar.gz

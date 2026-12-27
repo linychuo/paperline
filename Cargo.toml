@@ -1,0 +1,30 @@
+[package]
+name = "paperline"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+description = "轻量打印服务器：精简打印服务 + Canon BJNP 直连"
+license = "GPL-2.0-or-later"
+repository = "https://github.com/linychuo/paperline"
+readme = "README.md"
+keywords = ["printing", "ipp", "airprint", "canon", "bjnp"]
+categories = ["network-programming"]
+default-run = "paperline"
+
+[[bin]]
+name = "paperline"
+path = "src/main.rs"
+
+[[bin]]
+name = "bjnp"
+path = "src/bin/bjnp.rs"
+
+[dependencies]
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pdfium-render = "0.8"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+toml = "0.8"
+libc = "0.2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }

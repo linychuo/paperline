@@ -1,0 +1,55 @@
+# 安全提醒：默认监听局域网（*:1631）。若未配置 ACL/Basic 认证，同网段任何
+# 人都可发现打印机、提交/取消作业并枚举作业名。建议至少启用 ACL 或 Basic：
+#   [server.security]
+#   auth_type = "basic"
+#   auth_user_file = "/etc/paperline/users"     # htpasswd 格式，{SHA}
+#   [[server.acl]]
+#   action = "allow"
+#   address = "192.0.2.0/24"
+[server]
+listen = ["*:1631"]
+request_root = "/var/spool/paperline"
+mdns = true
+job_retries = 2
+job_timeout = 900
+# pdf2raster 运行时要在此找到 libpdfium.so
+filter_ld_library_path = "/opt/paperline/lib"
+
+[[printers]]
+name = "canon-g3800-paperline"
+# 打印机地址：推荐用 mDNS 主机名（形如 <printer>.local），DHCP 换 IP 也不用改；
+# 也可填固定 IP（如 bjnp://192.0.2.10:8611）。部署时替换下一行的占位主机名。
+device_uri = "bjnp://<printer-host>.local:8611"
+info = "Canon G3800 (BJNP, 全自研链)"
+location = "Office"
+filter_target = "application/vnd.canon-ij"
+state = "idle"
+accepting = true
+make_model = "Canon G3000 series"
+# G3800 无自动双面器：保持 false，双面作业会被拒绝而不是按单面打印。
+# 仅有自动双面器的机型才设 true。
+duplex = false
+
+[[filters]]
+source = "image/png"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "image/jpeg"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "application/pdf"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/pdf2raster"
+
+[[filters]]
+source = "application/vnd.cups-raster"
+destination = "application/vnd.canon-ij"
+cost = 100
+program = "/opt/paperline/canonij"

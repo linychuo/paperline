@@ -1,0 +1,39 @@
+paperline
+Copyright (C) 2026 paperline authors
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+-------------------------------------------------------------------------------
+
+Third-party references / attribution
+------------------------------------
+
+This project implements the Canon BJNP network printing protocol and the
+Canon IJ / PWG raster data chain. The implementation was informed by the
+following GPL-licensed projects:
+
+1. cups-bjnp -- CUPS backend for the Canon BJNP protocol.
+   License: GPL-2.0-or-later.
+   Source: https://sourceforge.net/projects/cups-bjnp/
+   Used as a reference for BJNP transport behaviour (discovery, job
+   details, TCP print chunking, BJL framing, status/identity).
+
+2. Canon cnijfilter2 -- IJ Printer Driver for Linux.
+   License: GPL-2.0 (the tocnpwg / rastertocanonij components).
+   Source: Canon INC. (Linux IJ Printer Driver source package).
+   Used as a reference for the PWG header layout, Canon PackBits
+   encoding, raster scaling, and Canon IJ XML behaviour.
+
+This project does not include any Canon proprietary binaries, filter
+SDKs, or PPD files. It is distributed under the GNU GPL v2 or later.

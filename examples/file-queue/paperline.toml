@@ -1,0 +1,31 @@
+# 免打印测试队列：file:// 后端把 Canon IJ 数据写到文件，用于验证「作业选项贯通」。
+#
+# 启动：paperline serve --config examples/file-queue
+# 提交：paperline print test.png --printer file-q --server 127.0.0.1:2631 --media-type semigloss
+# 观察：服务端日志会打印每个作业实际下发的过滤选项，且产物写入 out.canon（不出纸）。
+
+[server]
+listen = ["127.0.0.1:2631"]
+request_root = "./spool"
+
+[[printers]]
+name = "file-q"
+device_uri = "file://out.canon"
+filter_target = "application/vnd.canon-ij"
+# 该队列仅用于验证选项贯通，允许双面示例：
+duplex = true
+
+[[filters]]
+source = "image/png"
+destination = "application/vnd.cups-raster"
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "image/jpeg"
+destination = "application/vnd.cups-raster"
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "application/vnd.cups-raster"
+destination = "application/vnd.canon-ij"
+program = "/opt/paperline/canonij"

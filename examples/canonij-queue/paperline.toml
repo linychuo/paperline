@@ -1,0 +1,39 @@
+# Canon 直连队列（全自研链：PNG/JPEG/PDF → raster → canonij → BJNP）
+#
+# 与 examples/file-queue 的区别：输出到真实 BJNP 打印机（需改 device_uri）。
+#
+# 启动：paperline serve --config examples/canonij-queue
+# 打印：paperline print test.png --printer canon-g3800-paperline
+
+[server]
+listen = ["*:1631"]
+request_root = "/tmp/paperline-canonij-spool"
+# pdf2raster 运行时需要 libpdfium.so（arm64）：
+filter_ld_library_path = "/opt/paperline/lib"
+
+[[printers]]
+name = "canon-g3800-paperline"
+device_uri = "bjnp://192.0.2.10:8611"
+filter_target = "application/vnd.canon-ij"
+info = "Canon G3800 (BJNP, 全自研生成链)"
+accepting = true
+
+[[filters]]
+source = "image/png"
+destination = "application/vnd.cups-raster"
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "image/jpeg"
+destination = "application/vnd.cups-raster"
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "application/pdf"
+destination = "application/vnd.cups-raster"
+program = "/opt/paperline/pdf2raster"
+
+[[filters]]
+source = "application/vnd.cups-raster"
+destination = "application/vnd.canon-ij"
+program = "/opt/paperline/canonij"

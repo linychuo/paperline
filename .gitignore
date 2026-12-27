@@ -1,0 +1,21 @@
+# Rust
+target/
+**/*.rs.bk
+
+# 构建产物 / 临时文件
+*.o
+*.so
+*.tmp
+*.canon
+*.tar.gz
+
+# NAS 部署包二进制（按需本地生成，不入库）
+deploy/nas/paperline
+deploy/nas/img2raster
+deploy/nas/pdf2raster
+deploy/nas/canonij
+deploy/nas/bjnp
+
+# IDE
+.idea/
+.openidea/

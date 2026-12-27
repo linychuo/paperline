@@ -1,0 +1,70 @@
+# paperline 配置示例（TOML）
+#
+# 放在配置目录下的 paperline.toml。可用 `paperline check-config --config <dir>` 校验。
+
+[server]
+listen = ["*:1631"]
+request_root = "/var/spool/paperline"
+mdns = true
+job_retries = 2
+job_timeout = 900                    # 作业看门狗（秒）；0 = 禁用
+job_retention_days = 0               # 终态作业保留天数；0 = 永不自动删除
+                                        # N>0 时启动清理 finished 超过 N 天的
+                                        # Completed/Aborted/Canceled 票与文档
+qemu_prefix = "/opt/paperline/arm64" # x86 主机跑 arm64 过滤器时启用
+filter_ld_library_path = "/opt/paperline/lib"  # pdf2raster 找 libpdfium.so
+
+[server.security]
+auth_type = "none"                   # none = 关闭认证；basic = 启用 Basic
+auth_user_file = "/etc/paperline/users"
+tls_certificate = "/etc/paperline/server.crt"
+tls_key = "/etc/paperline/server.key"  # 配置后强制 TLS，初始化失败会拒绝启动（不降级明文）
+
+# ACL：order 语义为 allow,deny（先允许后拒绝）或 deny,allow（先拒绝后允许）
+acl_order = "allow,deny"             # allow,deny | deny,allow
+[[server.acl]]
+action = "allow"                     # allow | deny
+address = "192.0.2.0/24"             # all | 单 IP | CIDR
+
+[[printers]]
+name = "canon-g3800-paperline"
+device_uri = "bjnp://192.0.2.10:8611"
+info = "Canon G3800 (BJNP direct)"
+location = "Office"
+filter_target = "application/vnd.canon-ij"
+state = "idle"
+accepting = true
+make_model = "Canon G3000 series"
+# 仅在有自动双面器的机型上设 true；false 时不广播 two-sided-*，
+# 双面作业按 client-error 拒绝而不是按单面打印却报成功。
+duplex = false
+
+# 过滤链：source -> destination，代价，过滤器程序。
+# 推荐使用仓库自研链（零 Canon 二进制、零外部过滤器 SDK）：
+[[filters]]
+source = "image/png"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "image/jpeg"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/img2raster"
+
+[[filters]]
+source = "application/pdf"
+destination = "application/vnd.cups-raster"
+cost = 100
+program = "/opt/paperline/pdf2raster"
+
+[[filters]]
+source = "application/vnd.cups-raster"
+destination = "application/vnd.canon-ij"
+cost = 100
+program = "/opt/paperline/canonij"
+
+# 用户偏好（颜色/份数/介质等）按 requesting-user-name 记住，存于
+# <request_root>/prefs.toml；删除该文件恢复默认。同用户/打印机/文档在
+# 120 秒内的重复提交会被拒绝（0x0409）。
