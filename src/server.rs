@@ -1888,6 +1888,11 @@ pub(crate) fn run_job(
     // 后端发送：按份数逐份打印；只对「发送前」的连接类失败重试，
     // 避免数据已部分发送后再重试导致重复出纸。
     let uri = p.device_uri.clone().unwrap_or_default();
+    // BJNP 作业完成后留一点时间让打印机处理/吐纸（对齐上游 cups-bjnp）。
+    let is_bjnp = matches!(
+        crate::backend::Backend::from_uri(&uri),
+        Some(crate::backend::Backend::Bjnp { .. })
+    );
     let copies = job.copies.max(1);
     for copy in 1..=copies {
         if cancel.load(Ordering::Relaxed) {
@@ -1951,6 +1956,14 @@ pub(crate) fn run_job(
     }
     jobs_guard(jobs).set_completed(job.id);
     eprintln!("paperline: job {} completed ({} 份)", job.id, copies);
+    // 完成状态先落盘，再给打印机留出处理/吐纸时间；worker 在这段时间内
+    // 不会取下一份作业，避免第二份作业立刻撞上“打印机忙”。
+    if is_bjnp {
+        let delay = cfg.bjnp_close_delay_secs.unwrap_or(15);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_secs(delay));
+        }
+    }
 }
 
 fn print_job(
@@ -2781,6 +2794,8 @@ mod tests {
         let cfg = Config {
             printers: vec![p.clone()],
             job_retries: 0,
+            // 单元测试不等真实打印机的 15 秒冷却。
+            bjnp_close_delay_secs: Some(0),
             ..Default::default()
         };
         let jobs = std::sync::Mutex::new(JobStore::new());
@@ -3010,6 +3025,8 @@ mod tests {
                 cost: 100,
                 program: script.display().to_string(),
             }],
+            // 单元测试不等真实打印机的 15 秒冷却。
+            bjnp_close_delay_secs: Some(0),
             ..Default::default()
         };
         let jobs = std::sync::Mutex::new(JobStore::new());

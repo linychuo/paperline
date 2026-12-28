@@ -23,6 +23,14 @@ const UDP_RETRIES: u32 = 3;
 /// 说明打印机卡死，直接报错，避免发送方永久挂起、作业队列停摆。
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// 打印机因接收缓冲满返回 `accepted == 0` 时的最长等待时间。
+///
+/// Canon G3800 打印一页时可能较长时间不接收新数据（边收边渲染）。原来的
+/// `250 × 40ms ≈ 10s` 上限会把这种正常流控当成致命错误，导致第二页/大文档
+/// 在打印机还在处理上一页时直接中止。上游 `cups-bjnp` 遇到 throttle 会持续
+/// 等待，并没有这个 10 秒硬上限；这里放宽到 120 秒，与 `ACK_TIMEOUT` 对齐。
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// A printer found on the network.
 #[derive(Debug, Clone)]
 pub struct Discovered {
@@ -245,6 +253,8 @@ fn utf16le_pad(s: &str, bytes: usize) -> Vec<u8> {
 /// An open print job.
 pub struct PrintSession {
     tcp: TcpStream,
+    /// 打印机地址。UDP 关闭会话用；TCP 断开后仍可用来发 `CMD_UDP_CLOSE`。
+    peer: SocketAddr,
     seq_no: u16,
     session_id: u16,
     pending: Vec<u8>,
@@ -254,6 +264,8 @@ pub struct PrintSession {
     packets: u32,
     /// 作业取消标志（worker 检查点用）。发送循环每包前检查。
     cancel: Option<Arc<AtomicBool>>,
+    /// 是否已经发送过 `CMD_UDP_CLOSE`（避免 finish/Drop 重复关闭）。
+    closed: bool,
 }
 
 impl PrintSession {
@@ -296,12 +308,14 @@ impl PrintSession {
 
         Ok(Self {
             tcp,
+            peer: addr,
             seq_no: 0,
             session_id,
             pending: Vec::new(),
             sent_bytes: 0,
             packets: 0,
             cancel: None,
+            closed: false,
         })
     }
 
@@ -328,6 +342,11 @@ impl PrintSession {
     /// 「每发一包都重扫整个缓冲」的 O(n²)—— Canon IJ 数据里 BJL 标记很少
     /// （实测一页只有 1 个），大包时旧实现会被拖到几分钟并触发打印机断连。
     pub fn send(&mut self, data: &[u8]) -> Result<()> {
+        self.send_with_timeout(data, BUSY_TIMEOUT)
+    }
+
+    /// 同 [`send`](Self::send)，但允许测试指定较短的忙等待上限。
+    fn send_with_timeout(&mut self, data: &[u8], busy_timeout: Duration) -> Result<()> {
         self.pending.extend_from_slice(data);
         let buf = std::mem::take(&mut self.pending);
 
@@ -357,7 +376,7 @@ impl PrintSession {
             // 即使没有 BJL 边界，也绝不能发出超过 PRINT_BUF_MAX 的包
             // （打印机契约为 ≤4096，超大会触发部分 ack → 作业中止）。
             let split = split.min(PRINT_BUF_MAX).min(buf.len() - pos);
-            self.send_packet(&buf[pos..pos + split])?;
+            self.send_packet_with_timeout(&buf[pos..pos + split], busy_timeout)?;
             pos += split;
         }
         // 不足一包的部分留给下次 send / finish。
@@ -382,8 +401,22 @@ impl PrintSession {
         {
             return Err(Error::Protocol("job canceled".into()));
         }
-        self.send_close()?;
+        self.close()?;
         Ok(())
+    }
+
+    /// 发送 UDP `CMD_UDP_CLOSE`，通知打印机结束/取消当前会话。
+    ///
+    /// 正常路径由 [`finish`](Self::finish) 调用；发送失败等异常路径也会调用
+    /// （显式调用或 [`Drop`] 兜底），否则打印机可能一直停在 `canceling`，
+    /// 只能断电重启。重复调用是安全的。
+    pub fn close(&mut self) -> Result<()> {
+        if self.closed {
+            return Ok(());
+        }
+        // 先置位：即使 UDP 发送失败也不在 Drop 里无限重试。
+        self.closed = true;
+        self.send_close()
     }
 
     fn next_seq(&mut self) -> u16 {
@@ -408,10 +441,16 @@ impl PrintSession {
     }
 
     fn send_packet(&mut self, data: &[u8]) -> Result<()> {
+        self.send_packet_with_timeout(data, BUSY_TIMEOUT)
+    }
+
+    fn send_packet_with_timeout(&mut self, data: &[u8], busy_timeout: Duration) -> Result<()> {
         // 打印机回 `accepted == 0` 表示“正忙，稍后再发”，不是错误。官方
         // 上游 bjnp 会退避 40ms 后重发同一包；我们这里同样重试，否则作业会
         // 在打印机端被挂起（打印机状态一直 processing，等后面的数据）。
-        const MAX_THROTTLE: u32 = 250; // ~10s
+        //
+        // 忙等待按总时长限制，而不是固定次数：G3800 处理一页时可能长时间
+        // 不接收新数据，10 秒上限会误杀正常作业。
         let mut throttled = 0u32;
         // 部分 ack（0 < accepted < len）时，从已接收位置继续发剩余部分。
         // 每次**实际发包**都用新的 seq：对齐 上游 bjnp 的 bjnp_write2()
@@ -420,6 +459,8 @@ impl PrintSession {
         let mut offset = 0usize;
         // 单包总 ack 期限：部分 ack 反复重发时也要有上限，不能无限等。
         let packet_deadline = Instant::now() + Duration::from_secs(ACK_TIMEOUT.as_secs() * 2);
+        // 打印机忙（accepted == 0）的最长等待期限。
+        let busy_deadline = Instant::now() + busy_timeout;
         while offset < data.len() {
             if self
                 .cancel
@@ -500,9 +541,9 @@ impl PrintSession {
             }
             if accepted == 0 {
                 throttled += 1;
-                if throttled >= MAX_THROTTLE {
+                if Instant::now() >= busy_deadline {
                     return Err(Error::Protocol(format!(
-                        "printer busy: still rejected {}-byte packet after {throttled} retries",
+                        "printer busy: still rejected {}-byte packet after {throttled} retries ({busy_timeout:?})",
                         rest.len()
                     )));
                 }
@@ -523,7 +564,7 @@ impl PrintSession {
         let seq = self.next_seq();
         let _ = udp_request(
             &sock,
-            self.peer()?,
+            self.peer,
             DEV_PRINT,
             CMD_UDP_CLOSE,
             seq,
@@ -532,9 +573,13 @@ impl PrintSession {
         )?;
         Ok(())
     }
+}
 
-    fn peer(&self) -> Result<SocketAddr> {
-        self.tcp.peer_addr().map_err(Error::Io)
+impl Drop for PrintSession {
+    fn drop(&mut self) {
+        // 异常路径（send 失败、调用方提前丢弃）也要尽量通知打印机关闭会话，
+        // 避免打印机停在 `canceling`，只能断电重启。`close()` 是幂等的。
+        let _ = self.close();
     }
 }
 
@@ -586,4 +631,51 @@ pub fn resolve(host: &str) -> Result<SocketAddr> {
         .to_socket_addrs()?
         .next()
         .ok_or_else(|| Error::Protocol(format!("could not resolve {host}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bjnp::mock::{MockMode, MockPrinter};
+
+    #[test]
+    fn busy_once_is_retried_and_succeeds() {
+        let mock = MockPrinter::start_mode(MockMode::BusyOnce).expect("start mock");
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let mut session =
+            PrintSession::start(mock.addr(), "tester", "busy once").expect("session should start");
+        session.send(&data).expect("busy once should recover");
+        session.finish().expect("finish should succeed");
+        assert_eq!(mock.received(), data, "重试后应完整送达");
+    }
+
+    #[test]
+    fn busy_timeout_is_bounded_and_drop_sends_close() {
+        let mock = MockPrinter::start_mode(MockMode::BusyAlways).expect("start mock");
+        let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+        let mut session = PrintSession::start(mock.addr(), "tester", "busy timeout")
+            .expect("session should start");
+
+        let started = Instant::now();
+        let err = session
+            .send_with_timeout(&data, Duration::from_millis(100))
+            .expect_err("always-busy printer should time out");
+        assert!(err.to_string().contains("printer busy"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "忙等待应在指定时限内退出，实际 {:?}",
+            started.elapsed()
+        );
+
+        let before = mock.close_count();
+        drop(session);
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while mock.close_count() == before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            mock.close_count() > before,
+            "异常路径 Drop 也应发送 CMD_UDP_CLOSE"
+        );
+    }
 }

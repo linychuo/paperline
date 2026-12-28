@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -29,12 +29,17 @@ pub enum MockMode {
     WrongSessionOnce,
     /// 首个 ack 回错误的 seq_no。
     WrongSeqOnce,
+    /// 首个数据包返回“忙”（accepted=0），之后正常（验证客户端会重试）。
+    BusyOnce,
+    /// 每个数据包都返回“忙”（验证客户端有忙等待上限）。
+    BusyAlways,
 }
 
 pub struct MockPrinter {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     received: Arc<Mutex<Vec<u8>>>,
+    close_count: Arc<AtomicUsize>,
     udp_thread: Option<JoinHandle<()>>,
     tcp_thread: Option<JoinHandle<()>>,
 }
@@ -52,9 +57,11 @@ impl MockPrinter {
 
         let stop = Arc::new(AtomicBool::new(false));
         let received = Arc::new(Mutex::new(Vec::new()));
+        let close_count = Arc::new(AtomicUsize::new(0));
 
         // UDP 控制面
         let udp_stop = stop.clone();
+        let udp_close_count = close_count.clone();
         let udp_thread = thread::spawn(move || {
             let mut buf = [0u8; 65536];
             while !udp_stop.load(Ordering::Relaxed) {
@@ -77,7 +84,10 @@ impl MockPrinter {
                     }
                     CMD_UDP_GET_STATUS => (CMD_UDP_GET_STATUS, 0, b"<status>OK</status>".to_vec()),
                     CMD_UDP_PRINT_JOB_DET => (CMD_UDP_PRINT_JOB_DET, 7, vec![]),
-                    CMD_UDP_CLOSE => (CMD_UDP_CLOSE, 7, vec![]),
+                    CMD_UDP_CLOSE => {
+                        udp_close_count.fetch_add(1, Ordering::Relaxed);
+                        (CMD_UDP_CLOSE, 7, vec![])
+                    }
                     other => (other, 0, vec![]),
                 };
                 let resp = encode_packet(
@@ -135,6 +145,12 @@ impl MockPrinter {
                                 MockMode::WrongSeqOnce if packet_index == 0 => {
                                     ack_seq = hdr.seq_no.wrapping_add(1);
                                 }
+                                MockMode::BusyOnce if packet_index == 0 => {
+                                    accepted = 0;
+                                }
+                                MockMode::BusyAlways => {
+                                    accepted = 0;
+                                }
                                 _ => {}
                             }
                             packet_index += 1;
@@ -176,6 +192,7 @@ impl MockPrinter {
             addr,
             stop,
             received,
+            close_count,
             udp_thread: Some(udp_thread),
             tcp_thread: Some(tcp_thread),
         })
@@ -187,6 +204,11 @@ impl MockPrinter {
 
     pub fn received(&self) -> Vec<u8> {
         self.received.lock().unwrap().clone()
+    }
+
+    /// 收到的 `CMD_UDP_CLOSE` 次数（验证异常路径也会关闭会话）。
+    pub fn close_count(&self) -> usize {
+        self.close_count.load(Ordering::Relaxed)
     }
 }
 

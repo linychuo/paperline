@@ -18,6 +18,7 @@ A complete annotated example is in `docs/paperline.toml.example`.
 | `mdns` | `true` | Publish AirPrint/mDNS. Set `false` to use an external avahi daemon. |
 | `job_retries` | `2` | Backend retries after a failure. |
 | `job_timeout` | `900` | Per-job watchdog in seconds; `0` disables it. |
+| `bjnp_close_delay_secs` | `15` | After a BJNP job closes, wait this long before starting the next job so the printer can finish/eject. `0` disables the wait. |
 | `job_retention_days` | `0` | Delete terminal jobs older than N days; `0` keeps them forever. |
 | `qemu_prefix` | unset | `QEMU_LD_PREFIX` for running arm64 filters on an x86 host. |
 | `filter_ld_library_path` | unset | `LD_LIBRARY_PATH` for filter processes (e.g. `/opt/paperline/lib` for `libpdfium.so`). |

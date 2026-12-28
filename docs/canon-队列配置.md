@@ -102,7 +102,10 @@ program = "/opt/paperline/canonij"
   打印机在作业结束后会关闭 TCP 监听，下次 job-details 后重新监听。
 - TCP 读写均设 120s 超时；ack 校验 `session_id`/`seq_no`，部分 ack 从已接收位置
   续传，单包 ≤4096。
+- **忙等待**：打印机回 `accepted=0` 时最长等 120 秒（G3800 打一页可能超过 10 秒）；
+  `bjnp_close_delay_secs`（默认 15 秒）让作业完成后先等打印机处理/吐纸，再开始下一份。
 - **重试安全**：只对「尚未发送数据」的失败重试；数据开始发送后失败即中止。
+- 发送失败时会尽力补发 UDP `CMD_UDP_CLOSE`，避免打印机停在 `canceling`。
 - 打印机卡死（`processing`/`canceling`、TCP 8611 拒绝连接）时需断电重启。
 
 ## 5. 验证

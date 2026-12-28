@@ -8,6 +8,7 @@ request_root = "/var/spool/paperline"
 mdns = true
 job_retries = 2
 job_timeout = 900                    # 作业看门狗（秒）；0 = 禁用
+bjnp_close_delay_secs = 15           # BJNP 作业完成后等待打印机处理/吐纸（秒）；0 = 不等待
 job_retention_days = 0               # 终态作业保留天数；0 = 永不自动删除
                                         # N>0 时启动清理 finished 超过 N 天的
                                         # Completed/Aborted/Canceled 票与文档

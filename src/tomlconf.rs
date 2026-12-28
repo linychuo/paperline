@@ -28,6 +28,7 @@ struct ServerToml {
     mdns: Option<bool>,
     job_retries: Option<u32>,
     job_timeout: Option<u64>,
+    bjnp_close_delay_secs: Option<u64>,
     job_retention_days: Option<u64>,
     qemu_prefix: Option<String>,
     filter_ld_library_path: Option<String>,
@@ -154,6 +155,7 @@ pub fn load_toml(path: &Path) -> Result<Config, String> {
     cfg.mdns_enabled = f.server.mdns.unwrap_or(true);
     cfg.job_retries = f.server.job_retries.unwrap_or(2);
     cfg.job_timeout = f.server.job_timeout.unwrap_or(900);
+    cfg.bjnp_close_delay_secs = f.server.bjnp_close_delay_secs;
     cfg.job_retention_days = f.server.job_retention_days.unwrap_or(0);
     cfg.qemu_prefix = f.server.qemu_prefix;
     cfg.filter_ld_library_path = f.server.filter_ld_library_path;

@@ -381,13 +381,16 @@ fn bjnp_print(
         session.set_cancel(flag);
     }
     // 发送/结束阶段失败 = 可能已发送部分数据，重试有重复出纸风险。
-    session.send(data).map_err(|e| {
+    if let Err(e) = session.send(data) {
         let (sent, packets) = session.progress();
-        io::Error::other(format!(
+        // 尽力通知打印机关闭会话：否则数据发到一半断开后，打印机可能一直
+        // 停在 `canceling`，需要断电重启。
+        let _ = session.close();
+        return Err(io::Error::other(format!(
             "bjnp 发送失败 {host}: {e}（进度 {sent}/{} bytes，{packets} 包）",
             data.len()
-        ))
-    })?;
+        )));
+    }
     session
         .finish()
         .map_err(|e| io::Error::other(format!("bjnp 结束失败 {host}: {e}")))
@@ -413,6 +416,7 @@ fn bjnp_print_file(
     if let Some(flag) = cancel {
         session.set_cancel(flag);
     }
+    let file_len = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
     let mut f = std::fs::File::open(file)?;
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -420,13 +424,14 @@ fn bjnp_print_file(
         if n == 0 {
             break;
         }
-        session.send(&buf[..n]).map_err(|e| {
+        if let Err(e) = session.send(&buf[..n]) {
             let (sent, packets) = session.progress();
-            io::Error::other(format!(
-                "bjnp 发送失败 {host}: {e}（进度 {sent}/{} bytes，{packets} 包）",
-                std::fs::metadata(file).map(|m| m.len()).unwrap_or(0)
-            ))
-        })?;
+            // 尽力通知打印机关闭会话，避免它停在 `canceling`。
+            let _ = session.close();
+            return Err(io::Error::other(format!(
+                "bjnp 发送失败 {host}: {e}（进度 {sent}/{file_len} bytes，{packets} 包）"
+            )));
+        }
     }
     session
         .finish()

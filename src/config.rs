@@ -211,6 +211,10 @@ pub struct Config {
     pub job_retries: u32,
     /// `job_timeout = <秒>`：单个作业的最长执行时间（看门狗，默认 900）。
     pub job_timeout: u64,
+    /// `bjnp_close_delay_secs = <秒>`：BJNP 作业完成后、下一份作业开始前
+    /// 等待的时间（默认 15 秒），对齐上游 cups-bjnp 的 close 后延迟，避免
+    /// 下一份作业立刻撞上打印机“忙”。`Some(0)` 可关闭；`None` = 默认 15 秒。
+    pub bjnp_close_delay_secs: Option<u64>,
     /// 终态作业保留天数（默认 0 = 永不自动删除）。
     /// 设为 N>0 时启动清理 `finished` 超过 N 天的 Completed/Aborted/Canceled
     /// 作业的票与文档，避免 spool 无限增长。
