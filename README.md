@@ -102,10 +102,10 @@ GitHub Release automatically.
 
 You can see the installed version in several places:
 
-- Release asset filename: `paperline-v0.2.4-aarch64.tar.gz`
+- Release asset filename: `paperline-v0.2.5-aarch64.tar.gz`
 - Package files: `VERSION` and `BUILD_INFO` (version, commit, target)
 - CLI: `paperline --version`
-- Server log: `journalctl -u paperline -e` (startup line `paperline 0.2.4 starting`)
+- Server log: `journalctl -u paperline -e` (startup line `paperline 0.2.5 starting`)
 - Web UI: the version is shown in the top bar
 
 ## Documentation
