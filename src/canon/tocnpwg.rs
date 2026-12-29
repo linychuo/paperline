@@ -201,6 +201,12 @@ pub fn build_pwg_with_total(
     if out_bpl > MAX_PAGE_RASTER {
         return None;
     }
+    // 行缓冲 × 行数也可能失控（例如伪造头把宽高都设成 100000）。在分配
+    // 行缓冲和 RowWriter 之前拒绝，避免过滤器进程被巨量输出撑爆。
+    let max_output = (out_h as usize).checked_mul(out_bpl)?;
+    if max_output > MAX_PAGE_RASTER {
+        return None;
+    }
 
     let white = white_for(inh.color_space);
     let mut w = RowWriter::new(out_h, bpp);
@@ -446,6 +452,17 @@ mod tests {
             build_pwg_with_total(&buf, &Options::default(), 1).is_none(),
             "超宽/超大位深头不得进入分配"
         );
+    }
+
+    #[test]
+    fn rejects_absurd_output_size() {
+        // 小输入 + 巨大的 printable 尺寸：行缓冲 × 行数超过上限时必须拒绝，
+        // 不能先分配 10GB 再慢慢转换。
+        let opts = Options {
+            printable_width: 100_000,
+            printable_height: 100_000,
+        };
+        assert!(build_pwg_with_total(&one_page_raster(), &opts, 1).is_none());
     }
 
     #[test]

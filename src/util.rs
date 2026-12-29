@@ -139,10 +139,11 @@ pub fn sniff_format(data: &[u8]) -> &'static str {
     }
     // 打印文本占比高 → text/plain
     let head = &data[..data.len().min(512)];
+    // 只接受可打印 ASCII + 常见空白；0x7f..0xff 的二进制字节不能算文本。
     if !head.is_empty()
         && head
             .iter()
-            .all(|b| *b == b'\n' || *b == b'\r' || *b == b'\t' || *b >= 0x20)
+            .all(|b| matches!(*b, b'\n' | b'\r' | b'\t') || (0x20..=0x7e).contains(b))
     {
         return "text/plain";
     }
@@ -200,6 +201,11 @@ mod tests {
         assert_eq!(sniff_format(b"hello print me\n"), "text/plain");
         assert_eq!(
             sniff_format(&[0x1b, 0x45, 0x00, 0xff]),
+            "application/octet-stream"
+        );
+        // 没有控制字节、但含高位字节的二进制数据也不能当文本。
+        assert_eq!(
+            sniff_format(&[0x80, 0x81, 0x82, 0x83]),
             "application/octet-stream"
         );
     }

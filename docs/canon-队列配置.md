@@ -50,14 +50,21 @@ program = "/opt/paperline/canonij"
 
 `filter_target` 是过滤链终点 MIME，Canon 队列为 `application/vnd.canon-ij`。
 
+> 上面的链实际支持 `application/pdf` / `image/png` / `image/jpeg` /
+> `application/vnd.cups-raster`。`document-format-supported` 和 mDNS `pdl`
+> 会自动与过滤链求交集，因此不会广播 PWG/URF/octet-stream 这些没有过滤器的
+> 格式；客户端提交它们会在提交阶段被拒绝。由于没有 `image/urf` 过滤器，
+> `urf-supported` 也不会广播。
+
 ## 2. 作业执行模型（异步）
 
-- `Print-Job` 立即返回 `job-id`（`pending`/`processing`），后台 worker 异步执行，
-  大作业不阻塞 IPP 响应。
+- `Print-Job` 立即返回 `job-id`（`pending`/`processing`），每台打印机一个
+  worker 异步执行，大作业不阻塞 IPP 响应；同一打印机串行，不同打印机可并行。
 - 状态机：`pending → processing → completed | aborted | canceled`；票与文档
   持久化在 `request_root`（`c<id>` / `d<id>-001`），原子写。
 - 崩溃恢复：残留 `processing` 恢复为 `aborted`；单个损坏票只跳过，不影响其它
-  作业。
+  作业。票里的自由文本字段会清洗 CR/LF；`JobState` 缺失/未知按 `aborted`
+  恢复，不会回退成 `pending` 重新打印。
 - 重试：过滤失败直接 `aborted`；后端失败按 `job_retries` 重试（仅「尚未发送数据」
   的连接类失败才重试，避免重复出纸）。
 
@@ -65,7 +72,7 @@ program = "/opt/paperline/canonij"
 
 | 层 | 超时 | 行为 |
 |---|---|---|
-| 过滤器 | 300s（`filter::FILTER_TIMEOUT`） | 卡死杀子进程，作业 `aborted` |
+| 过滤器 | 300s（`filter::filter_timeout()`，可用 `PAPERLINE_FILTER_TIMEOUT` 覆盖） | 卡死杀子进程，作业 `aborted` |
 | BJNP | 120s 读写（`bjnp::ACK_TIMEOUT`） | 打印机不回 ack / 不读取即报错退出 |
 | 作业级 | `job_timeout`（默认 900s，`0` 禁用） | 置取消标志 + 作业 `aborted`，队列继续 |
 
@@ -90,6 +97,7 @@ program = "/opt/paperline/canonij"
   （公式 `(31R+61G+8B)/100`），`canonij` 的 `printcolormode` 恒为 `color`，
   黑白效果由光栅位深决定。
 - **取值校验**：超出支持范围返回 `0x040B`；`copies` 越界返回 `0x0404`，不静默钳制。
+  `media-col` 里不支持的 `media-size` 也按 `0x040B` 拒绝，不会静默按 A4 打印。
 - **双面**：`duplex = false`（默认）不广播 `two-sided-*`，双面作业按 `0x040B`
   拒绝，而不是按单面打印却报成功；确有自动双面器才设 `duplex = true`。
 - **`media-col` 集合**：`media-size`（`x/y-dimension`，0.01mm）→ `PageSize`，

@@ -11,10 +11,10 @@ Release packages are versioned and installable on both architectures:
 - `paperline-<version>-aarch64.tar.gz`: arm64 NAS / Raspberry Pi / most ARM NAS
 - `paperline-<version>-x86_64.tar.gz`: x86_64 Linux
 
-Example with `v0.2.1` / `aarch64`:
+Example with `v0.2.4` / `aarch64`:
 
 ```sh
-VERSION=v0.2.1
+VERSION=v0.2.4
 ARCH=aarch64   # use x86_64 on an x86_64 host
 
 curl -LO "https://github.com/linychuo/paperline/releases/download/${VERSION}/paperline-${VERSION}-${ARCH}.tar.gz"
@@ -44,7 +44,7 @@ Package contents:
 | `paperline.toml` | config template |
 | `paperline.service` | systemd unit |
 | `README.md` | package readme |
-| `VERSION` | version (e.g. `v0.2.1`) |
+| `VERSION` | version (e.g. `v0.2.4`) |
 | `BUILD_INFO` | version / commit / target / pdfium / cargo-zigbuild |
 
 `install.sh` discovers a Canon printer on first install; an existing
@@ -180,7 +180,7 @@ WantedBy=multi-user.target
 ### 1. Download the Release package
 
 ```sh
-VERSION=v0.2.1
+VERSION=v0.2.4
 ARCH=aarch64   # use x86_64 on an x86_64 host
 
 curl -LO "https://github.com/linychuo/paperline/releases/download/${VERSION}/paperline-${VERSION}-${ARCH}.tar.gz"

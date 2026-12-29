@@ -48,7 +48,22 @@ fn main() {
     if std::io::stdin().read_to_end(&mut input).is_err() {
         std::process::exit(1);
     }
-    let img = match image::load_from_memory(&input) {
+    // 解码前限制尺寸：PNG/JPEG 解压炸弹可以在很小的文件里声明超大尺寸，
+    // 不设限时会先把过滤器进程的内存吃光。
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(20_000);
+    let reader = match image::ImageReader::new(std::io::Cursor::new(&input)).with_guessed_format() {
+        Ok(mut r) => {
+            r.limits(limits);
+            r
+        }
+        Err(e) => {
+            eprintln!("img2raster: 无法识别图片格式：{e}");
+            std::process::exit(1);
+        }
+    };
+    let img = match reader.decode() {
         Ok(i) => i,
         Err(e) => {
             eprintln!("img2raster: 无法解码图片：{e}");

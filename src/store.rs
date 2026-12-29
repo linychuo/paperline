@@ -38,6 +38,8 @@ fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     let write_res = (|| -> io::Result<()> {
         let mut f = crate::util::create_private(&tmp)?;
         f.write_all(data)?;
+        // 掉电时 rename 后也不能留下空/半截票；sync 后再 rename。
+        f.sync_all()?;
         f.flush()?;
         Ok(())
     })();
@@ -310,14 +312,31 @@ impl Store {
     }
 }
 
+/// 票是行式 `Key Value` 文本：自由文本字段必须把控制字符（尤其是 CR/LF）
+/// 替换成空格，否则 `job-name` 里的换行可以注入额外的票字段，重启后改变
+/// 作业状态/所属打印机，甚至让已完成作业重新排队。
+fn sanitize_ticket_value(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 /// 生成票文件文本（`create` / `write_ticket` 共用）。
 fn ticket_text(job: &Job) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "JobId {}", job.id);
     let _ = writeln!(text, "JobState {}", job.state.as_enum());
-    let _ = writeln!(text, "JobName {}", job.name);
-    let _ = writeln!(text, "JobOriginatingUserName {}", job.user);
-    let _ = writeln!(text, "JobDocumentFormat {}", job.document_format);
+    let _ = writeln!(text, "JobName {}", sanitize_ticket_value(&job.name));
+    let _ = writeln!(
+        text,
+        "JobOriginatingUserName {}",
+        sanitize_ticket_value(&job.user)
+    );
+    let _ = writeln!(
+        text,
+        "JobDocumentFormat {}",
+        sanitize_ticket_value(&job.document_format)
+    );
     let _ = writeln!(
         text,
         "JobCreateTime {}",
@@ -344,13 +363,13 @@ fn ticket_text(job: &Job) -> String {
                 .unwrap_or(0)
         );
     }
-    let _ = writeln!(text, "JobPrinter {}", job.printer);
-    let _ = writeln!(text, "JobOptions {}", job.options);
+    let _ = writeln!(text, "JobPrinter {}", sanitize_ticket_value(&job.printer));
+    let _ = writeln!(text, "JobOptions {}", sanitize_ticket_value(&job.options));
     let _ = writeln!(text, "JobCopies {}", job.copies);
     let _ = writeln!(text, "JobDataSize {}", job.data_size);
     let _ = writeln!(text, "job_retries {}", job.retries);
     if let Some(err) = &job.last_error {
-        let flat = err.replace(['\n', '\r'], " ");
+        let flat = sanitize_ticket_value(err);
         let _ = writeln!(text, "JobLastError {flat}");
     }
     text
@@ -379,6 +398,8 @@ fn parse_ticket(id: u32, text: &str) -> Option<Job> {
         retries: 0,
         last_error: None,
     };
+    let mut state_seen = false;
+    let mut state_invalid = false;
     for line in text.lines() {
         // 空行 / 坏行只跳过它自己。旧实现用 `?` 把单行解析失败传播到
         // 整个 parse_ticket，票里插一个空行就会让全部历史作业消失。
@@ -388,12 +409,20 @@ fn parse_ticket(id: u32, text: &str) -> Option<Job> {
         let v = v.trim();
         match k {
             "JobState" => {
+                state_seen = true;
                 job.state = match v.parse::<i32>() {
-                    Ok(9) => JobState::Completed,
+                    Ok(3) => JobState::Pending,
+                    Ok(5) => JobState::Processing,
                     Ok(7) => JobState::Canceled,
                     Ok(8) => JobState::Aborted,
-                    Ok(5) => JobState::Processing,
-                    _ => JobState::Pending,
+                    Ok(9) => JobState::Completed,
+                    _ => {
+                        // 未知状态不能默认 Pending，否则损坏/被篡改的票可能
+                        // 让已完成作业重新排队并再次出纸。
+                        state_invalid = true;
+                        job.last_error = Some(format!("unknown JobState {v}"));
+                        JobState::Aborted
+                    }
                 }
             }
             "JobName" => job.name = v.to_string(),
@@ -424,6 +453,17 @@ fn parse_ticket(id: u32, text: &str) -> Option<Job> {
                 }
             }
             _ => {}
+        }
+    }
+    if !state_seen || state_invalid {
+        // 缺状态行 = 票被截断；未知状态 = 无法安全恢复。两者都按 Aborted
+        // 处理，绝不重新排队。
+        job.state = JobState::Aborted;
+        if job.last_error.is_none() {
+            job.last_error = Some("missing JobState".into());
+        }
+        if job.finished.is_none() {
+            job.finished = Some(SystemTime::now());
         }
     }
     Some(job)
@@ -513,6 +553,48 @@ mod tests {
         assert_eq!(loaded[0].state, JobState::Completed);
         assert!(loaded[0].finished.is_none());
         assert!(loaded[0].duration().is_none(), "旧数据不应把「距今」当耗时");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ticket_sanitizes_newlines_in_free_text_fields() {
+        let dir = tmpdir("sanitize");
+        let store = Store::new(&dir);
+        let mut job = sample_job(1, JobState::Pending);
+        job.name = "hello\nJobState 9\nJobPrinter evil".into();
+        job.user = "alice\r\nJobState 9".into();
+        job.document_format = "application/pdf\nJobState 9".into();
+        store.create(&job).unwrap();
+        let text = fs::read_to_string(dir.join("c00001")).unwrap();
+        assert!(!text.contains("\nJobState 9\nJobPrinter"), "{text}");
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].state, JobState::Pending, "注入的状态行不应生效");
+        assert_eq!(loaded[0].name, "hello JobState 9 JobPrinter evil");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_or_missing_state_aborts_instead_of_pending() {
+        let dir = tmpdir("badstate");
+        fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(&dir);
+        fs::write(
+            dir.join("c00001"),
+            "JobState 42\nJobPrinter p\nJobName unknown\n",
+        )
+        .unwrap();
+        fs::write(dir.join("c00002"), "JobPrinter p\nJobName missing\n").unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.len(), 2);
+        for job in loaded {
+            assert_eq!(
+                job.state,
+                JobState::Aborted,
+                "未知/缺失状态不得回退 Pending"
+            );
+            assert!(job.finished.is_some());
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

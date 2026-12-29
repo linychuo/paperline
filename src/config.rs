@@ -156,6 +156,21 @@ impl Printer {
     }
 }
 
+/// 过滤链实际能处理的输入格式。
+///
+/// `document-format-supported` / mDNS `pdl` 必须与此一致：广播了过滤链
+/// 无法转换的格式，客户端会在提交后才收到 `0x040A`。
+pub fn supported_document_formats<'a>(convs: &[crate::mime::Conv], p: &'a Printer) -> Vec<&'a str> {
+    let target = p
+        .filter_target
+        .as_deref()
+        .unwrap_or("application/vnd.cups-raster");
+    p.document_formats()
+        .into_iter()
+        .filter(|f| crate::mime::resolve(convs, f, target).is_some())
+        .collect()
+}
+
 /// ACL 匹配顺序（Apache/Apache 风格语义）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AclOrder {

@@ -18,6 +18,13 @@ client (IPP / Web / CLI)
 Each printer has a `filter_target`: the MIME type the chain must produce.
 The backend is selected by the `device_uri` scheme.
 
+For the `ipp://` backend, `filter_target` is also sent to the remote printer as
+the IPP `document-format`. Make sure it matches what the printer actually
+accepts (for example `application/postscript` for a PostScript queue). The
+`document-format-supported` attribute and mDNS `pdl` are computed from the
+filter chain, so formats the chain cannot produce are not advertised.
+`urf-supported` is advertised only when the chain supports `image/urf`.
+
 ## 2. Choose a backend
 
 | `device_uri` | Backend | Typical use |

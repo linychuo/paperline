@@ -21,7 +21,7 @@
 - **自研 Rust 打印链**：PNG/JPEG/PDF → Rust 光栅化 → Canon IJ XML/PWG（参考 GPL 实现）→ BJNP，
   **零 Canon 二进制、零外部过滤器 SDK、零 PPD**
 - **AirPrint / IPP Everywhere**：自研 mDNS（`_ipp._tcp` + `_universal` subtype）、
-  完整 AirPrint TXT/URF 属性、iPhone 真机可用
+  AirPrint TXT 属性（过滤链支持 `image/urf` 时才广播 URF）、iPhone 真机可用
 - **多页文档**：PDF 逐页渲染，多页 raster / PWG（`page_num` 递增）
 - **异步作业队列**：持久化 + 崩溃恢复 + 看门狗 + 失败重试 + 份数复制
 - **记住打印选项**：按用户记住上次颜色/份数/介质/纸型/单双面，下次作为打印
@@ -90,10 +90,10 @@ Release workflow 会构建 aarch64 / x86_64 安装包并自动创建 GitHub Rele
 
 安装后可以从这些地方确认版本：
 
-- Release 文件名：`paperline-v0.2.1-aarch64.tar.gz`
+- Release 文件名：`paperline-v0.2.4-aarch64.tar.gz`
 - 安装包内：`VERSION`、`BUILD_INFO`（版本 / commit / target）
 - 命令：`paperline --version`
-- 启动日志：`journalctl -u paperline -e`（启动行 `paperline 0.2.1 starting`）
+- 启动日志：`journalctl -u paperline -e`（启动行 `paperline 0.2.4 starting`）
 - Web 界面：页面顶部显示版本
 
 ## 文档

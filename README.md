@@ -26,7 +26,8 @@ service dependencies** while printing the right content to LAN printers.
   (GPL reference implementation) → BJNP. **No Canon binaries, no external
   filter SDK, no PPD.**
 - **AirPrint / IPP Everywhere**: self-contained mDNS (`_ipp._tcp` +
-  `_universal` subtype), full AirPrint TXT/URF attributes, works with iPhone.
+  `_universal` subtype), AirPrint TXT attributes (URF when the filter chain
+  supports `image/urf`), works with iPhone.
 - **Multi-page documents**: PDF rendered page by page, multi-page raster/PWG
   (`page_num` increments).
 - **Async job queue**: persistence, crash recovery, watchdog, retries, copies.
@@ -101,10 +102,10 @@ GitHub Release automatically.
 
 You can see the installed version in several places:
 
-- Release asset filename: `paperline-v0.2.1-aarch64.tar.gz`
+- Release asset filename: `paperline-v0.2.4-aarch64.tar.gz`
 - Package files: `VERSION` and `BUILD_INFO` (version, commit, target)
 - CLI: `paperline --version`
-- Server log: `journalctl -u paperline -e` (startup line `paperline 0.2.1 starting`)
+- Server log: `journalctl -u paperline -e` (startup line `paperline 0.2.4 starting`)
 - Web UI: the version is shown in the top bar
 
 ## Documentation

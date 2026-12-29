@@ -193,7 +193,8 @@ pub fn load_toml(path: &Path) -> Result<Config, String> {
     cfg.filter_convs = f.filters.into_iter().map(Conv::from).collect();
 
     if cfg.listen.is_empty() {
-        cfg.listen.push("127.0.0.1:631".into());
+        // 与 CLI 默认值和文档保持一致；631 需要特权端口，默认部署用 1631。
+        cfg.listen.push("127.0.0.1:1631".into());
     }
     if cfg.spool_dir.as_os_str().is_empty() {
         cfg.spool_dir = path
@@ -284,6 +285,19 @@ program = "/opt/paperline/img2raster"
         assert_eq!(pr.urf_supported, vec!["W8"]);
         assert_eq!(cfg.filter_convs.len(), 1);
         assert_eq!(cfg.filter_convs[0].src, "image/png");
+    }
+
+    #[test]
+    fn default_listen_is_1631() {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "paperline-default-listen-{}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&p, "").unwrap();
+        let cfg = load_toml(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(cfg.listen, vec!["127.0.0.1:1631"]);
     }
 
     #[test]

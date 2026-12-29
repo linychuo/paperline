@@ -81,15 +81,15 @@ Write `user:{SHA}<base64>` to the user file, e.g.
 | `make_model` | `IPP Everywhere` | `printer-make-and-model` text. |
 | `filter_target` | `application/vnd.cups-raster` | MIME type the filter chain must produce. |
 | `duplex` | `false` | Advertise automatic duplex. |
-| `document_formats` | built-in list | Input formats (`document-format-supported`). |
-| `document_format_default` | first format / `application/pdf` | Default input format. |
+| `document_formats` | built-in list | Candidate input formats; intersected with the filter chain for `document-format-supported` / mDNS `pdl`. |
+| `document_format_default` | first supported format / `application/pdf` | Default input format; falls back to the first supported format. |
 | `color_modes` | built-in list | `print-color-mode-supported`. |
 | `color_supported` | derived from `color_modes` | `color-supported`. |
 | `media_sizes` | A4, Letter | `media-supported`. |
 | `media_default` | first media size | `media-default`. |
 | `media_types` | built-in list | `media-type-supported`. |
 | `media_type_default` | `stationery` | `media-type-default`. |
-| `urf_supported` | built-in list | AirPrint `urf-supported`. |
+| `urf_supported` | built-in list | AirPrint `urf-supported` (IPP and mDNS). |
 
 Built-in defaults:
 
@@ -102,9 +102,13 @@ Built-in defaults:
 - `media_types`: `stationery`, `photographic-glossy`, `luster`, `semigloss`.
 - `urf_supported`: `V1.4`, `CP1`, `W8`, `PQ4`, `SRGB24`, `RS600`, `FN3`.
 
-Leave a key out to use the built-in default. The Canon example needs no
-changes. For a non-Canon printer, override the keys that differ; see
-`docs/extending.md`.
+Leave a key out to use the built-in default. The built-in
+`document_formats` list is only a candidate set: paperline intersects it with
+the filter chain before advertising `document-format-supported` or mDNS `pdl`,
+so formats without a filter are not promised to clients.
+
+The Canon example needs no changes. For a non-Canon printer, override the keys
+that differ; see `docs/extending.md`.
 
 ## `[[filters]]`
 
@@ -188,10 +192,22 @@ program = "/usr/local/bin/paperline-pdf2ps"
 
 ## Notes
 
-- `document-format-supported` must match the filter chain's source types.
-  Advertising a format the chain cannot convert causes the job to be rejected
-  at submission time.
-- The Web UI shows the printer's `device_uri`; use ACL/Basic if that is
-  sensitive on your network.
+- `document-format-supported` is computed as the intersection of the printer's
+  configured formats and the formats the filter chain can actually convert.
+  mDNS `pdl` uses the same list, so a format the chain cannot convert is never
+  advertised. Advertising it anyway would make clients fail at submission time
+  with `0x040A`.
+- `urf-supported` in mDNS comes from the per-printer `urf_supported` list, but
+  it is only advertised when the filter chain supports `image/urf`. Likewise,
+  `print-quality` and `printer-resolution` are not advertised because the
+  current filters do not consume them.
+- `media-col` supports `media-size`, `media-source`, and `media-type`.
+  Unsupported `media-size` values are rejected with `0x040B` instead of
+  silently falling back to A4.
+- `Get-Printers` returns `device-uri`; the Web UI also shows it. Use ACL/Basic
+  if that is sensitive on your network.
+- Filter-side limits: `img2raster` rejects images larger than 20000×20000,
+  `pdf2raster` caps rendering to the target page size, and `tocnpwg` rejects a
+  single page whose output would exceed 512MB.
 - `install.sh` keeps an existing `/etc/paperline/paperline.toml` on upgrades,
   so local edits (including ACL rules) are preserved.

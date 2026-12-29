@@ -96,8 +96,10 @@ impl Backend {
     }
 
     /// 把数据写到后端。`user`/`title` 仅 BJNP 需要（作业详情），其余忽略。
+    /// 默认按 `application/vnd.cups-raster` 告知 IPP 后端；需要其它格式时用
+    /// [`write_with_mime`](Self::write_with_mime)。
     pub fn write(&self, data: &[u8], user: &str, title: &str) -> io::Result<()> {
-        self.write_cancelable(data, user, title, None)
+        self.write_with_mime(data, user, title, "application/vnd.cups-raster", None)
     }
 
     /// 同 [`write`](Self::write)，但可传作业取消标志（BJNP 发送循环会检查）。
@@ -106,6 +108,18 @@ impl Backend {
         data: &[u8],
         user: &str,
         title: &str,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> io::Result<()> {
+        self.write_with_mime(data, user, title, "application/vnd.cups-raster", cancel)
+    }
+
+    /// 带文档 MIME 的写入。IPP 后端用它填 `document-format`；其它后端忽略。
+    pub fn write_with_mime(
+        &self,
+        data: &[u8],
+        user: &str,
+        title: &str,
+        doc_format: &str,
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> io::Result<()> {
         match self {
@@ -123,15 +137,16 @@ impl Backend {
                 s.write_all(data)?;
                 s.flush()
             }
-            Backend::Ipp { host, port, path } => ipp_print(host, *port, path, data),
+            Backend::Ipp { host, port, path } => ipp_print(host, *port, path, data, doc_format),
             Backend::Bjnp { host } => bjnp_print(host, data, user, title, cancel),
             Backend::Lpd { host, port, queue } => lpd_send(host, *port, queue, data, user, title),
         }
     }
 
     /// 把**文件**里的数据写到后端（大文档流式，不读进内存）。
+    /// 默认按 `application/vnd.cups-raster` 告知 IPP 后端。
     pub fn write_file(&self, path: &Path, user: &str, title: &str) -> io::Result<()> {
-        self.write_file_cancelable(path, user, title, None)
+        self.write_file_with_mime(path, user, title, "application/vnd.cups-raster", None)
     }
 
     /// 同 [`write_file`](Self::write_file)，可传作业取消标志。
@@ -140,6 +155,18 @@ impl Backend {
         path: &Path,
         user: &str,
         title: &str,
+        cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> io::Result<()> {
+        self.write_file_with_mime(path, user, title, "application/vnd.cups-raster", cancel)
+    }
+
+    /// 带文档 MIME 的文件写入。IPP 后端用它填 `document-format`。
+    pub fn write_file_with_mime(
+        &self,
+        path: &Path,
+        user: &str,
+        title: &str,
+        doc_format: &str,
         cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     ) -> io::Result<()> {
         match self {
@@ -160,7 +187,7 @@ impl Backend {
                 host,
                 port,
                 path: ipp_path,
-            } => ipp_print_file(host, *port, ipp_path, path, cancel.as_ref()),
+            } => ipp_print_file(host, *port, ipp_path, path, doc_format, cancel.as_ref()),
             Backend::Bjnp { host } => bjnp_print_file(host, path, user, title, cancel),
             Backend::Lpd { host, port, queue } => {
                 lpd_send_file(host, *port, queue, path, user, title, cancel.as_ref())
@@ -440,11 +467,12 @@ fn bjnp_print_file(
 
 /// 该错误是否发生在「尚未向打印机发送数据」的阶段（可安全重试）。
 pub fn is_pre_send_error(e: &io::Error) -> bool {
+    // `ConnectionReset` 可能发生在已经发出部分数据之后，重试有重复出纸风险，
+    // 因此不算「发送前」错误。
     matches!(
         e.kind(),
         io::ErrorKind::ConnectionRefused
             | io::ErrorKind::NotFound
-            | io::ErrorKind::ConnectionReset
             | io::ErrorKind::AddrNotAvailable
     )
 }
@@ -494,6 +522,7 @@ fn ipp_print_file(
     port: u16,
     path: &str,
     file: &Path,
+    doc_format: &str,
     cancel: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> io::Result<()> {
     let len = std::fs::metadata(file)?.len();
@@ -501,7 +530,7 @@ fn ipp_print_file(
         &format!("ipp://{host}:{port}{path}"),
         "paperline",
         "paperline job",
-        "application/vnd.cups-raster",
+        doc_format,
     );
     let mut s = TcpStream::connect_timeout(
         &(host, port)
@@ -540,12 +569,12 @@ fn ipp_print_file(
 }
 
 /// 向网络打印机发一个 IPP Print-Job。
-fn ipp_print(host: &str, port: u16, path: &str, data: &[u8]) -> io::Result<()> {
+fn ipp_print(host: &str, port: u16, path: &str, data: &[u8], doc_format: &str) -> io::Result<()> {
     let body = crate::ipp::build_print_job(
         &format!("ipp://{host}:{port}{path}"),
         "paperline",
         "paperline job",
-        "application/vnd.cups-raster",
+        doc_format,
         data,
     );
     let mut s = TcpStream::connect_timeout(
@@ -629,6 +658,17 @@ mod tests {
             })
         );
         assert_eq!(Backend::from_uri("bogus://x"), None);
+    }
+
+    #[test]
+    fn connection_reset_is_not_pre_send_error() {
+        // reset 可能发生在部分数据已发送之后，重试会重复出纸。
+        assert!(!is_pre_send_error(&io::Error::from(
+            io::ErrorKind::ConnectionReset
+        )));
+        assert!(is_pre_send_error(&io::Error::from(
+            io::ErrorKind::ConnectionRefused
+        )));
     }
 
     #[test]

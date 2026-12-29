@@ -17,8 +17,7 @@ use crate::ipp::{
     OP_GET_PRINTERS, OP_GET_PRINTER_ATTRIBUTES, OP_PRINT_JOB, OP_VALIDATE_JOB,
     STATUS_ATTR_NOT_SUPPORTED, STATUS_BAD_REQUEST, STATUS_CONFLICT,
     STATUS_DOC_FORMAT_NOT_SUPPORTED, STATUS_NOT_FOUND, STATUS_NOT_POSSIBLE, STATUS_OK, TAG_CHARSET,
-    TAG_ENUM, TAG_KEYWORD, TAG_MIME, TAG_NAME, TAG_NATURAL_LANG, TAG_RANGE, TAG_RESOLUTION,
-    TAG_TEXT, TAG_URI,
+    TAG_KEYWORD, TAG_MIME, TAG_NAME, TAG_NATURAL_LANG, TAG_RANGE, TAG_TEXT, TAG_URI,
 };
 use crate::jobs::{JobState, JobStore, WhichJobs};
 
@@ -150,7 +149,13 @@ impl Server {
         let port = crate::config::listen_port(&self.config.listen).unwrap_or(631);
         let tls_enabled = self.config.tls_cert.is_some() && self.config.tls_key.is_some();
         let advertiser = if self.config.mdns_enabled {
-            crate::dnssd::Advertiser::new(&self.config.printers, &host, port, tls_enabled)
+            crate::dnssd::Advertiser::new(
+                &self.config.printers,
+                &host,
+                port,
+                tls_enabled,
+                &self.config.filter_convs,
+            )
         } else {
             eprintln!("paperline: mDNS 已按配置关闭（MDNS Off），请用外部 avahi 发公告");
             None
@@ -446,6 +451,7 @@ fn serve_stream<S: Read + Write>(
                 host_header.as_deref(),
                 prefs,
                 auth_user.as_deref(),
+                auth.is_enabled(),
             );
             let ipp = if o.len() >= 4 {
                 u16::from_be_bytes([o[2], o[3]])
@@ -654,6 +660,7 @@ fn write_response<W: Write>(
     stream.flush()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_ipp(
     cfg: &Config,
     jobs: &Mutex<JobStore>,
@@ -662,7 +669,10 @@ fn dispatch_ipp(
     host: Option<&str>,
     prefs: &Arc<Mutex<crate::prefs::Prefs>>,
     auth_user: Option<&str>,
+    auth_enabled: bool,
 ) -> (u16, Vec<u8>) {
+    let scheme = uri_scheme(cfg);
+    let web_scheme = web_scheme(cfg);
     let req = match Request::parse(body) {
         Some(r) => r,
         None => {
@@ -699,12 +709,25 @@ fn dispatch_ipp(
     }
     let resp = match req.operation {
         OP_GET_PRINTER_ATTRIBUTES => match &printer {
-            PrinterSel::One(p) => printer_attributes(jobs, &req, p, host, prefs, auth_user),
+            PrinterSel::One(p) => printer_attributes(
+                jobs,
+                &req,
+                p,
+                host,
+                prefs,
+                auth_user,
+                scheme,
+                web_scheme,
+                auth_enabled,
+                &cfg.filter_convs,
+            ),
             PrinterSel::All => err_resp(STATUS_BAD_REQUEST, &req),
             PrinterSel::None => err_resp(STATUS_NOT_FOUND, &req),
         },
         OP_PRINT_JOB => match &printer {
-            PrinterSel::One(p) => print_job(cfg, jobs, &req, p, body, host, prefs),
+            PrinterSel::One(p) => {
+                print_job(cfg, jobs, &req, body, p, host, prefs, auth_user, scheme)
+            }
             _ => {
                 eprintln!(
                     "  [ipp] Print-Job 找不到队列 path={path} printer-uri={:?}",
@@ -720,16 +743,22 @@ fn dispatch_ipp(
         OP_CANCEL_JOB => match req.get_i32("job-id") {
             Some(id) => {
                 let id = id as u32;
-                let owner_ok = match &printer {
-                    PrinterSel::One(p) => jobs_guard(jobs)
-                        .get(id)
-                        .map(|j| j.printer == p.name)
-                        .unwrap_or(false),
-                    // `_` 不是合法队列：Cancel-Job 必须指明打印机，
-                    // 否则知道自增 job-id 就能取消任意打印机上的作业。
-                    // （CLI 会先取打印机列表，逐台尝试。）
-                    PrinterSel::All => false,
-                    PrinterSel::None => false,
+                let owner_ok = {
+                    let store = jobs_guard(jobs);
+                    match &printer {
+                        PrinterSel::One(p) => store
+                            .get(id)
+                            .map(|j| {
+                                j.printer == p.name
+                                    && auth_user.map(|u| j.user == u).unwrap_or(true)
+                            })
+                            .unwrap_or(false),
+                        // `_` 不是合法队列：Cancel-Job 必须指明打印机，
+                        // 否则知道自增 job-id 就能取消任意打印机上的作业。
+                        // （CLI 会先取打印机列表，逐台尝试。）
+                        PrinterSel::All => false,
+                        PrinterSel::None => false,
+                    }
                 };
                 if !owner_ok {
                     err_resp(STATUS_CONFLICT, &req)
@@ -744,8 +773,8 @@ fn dispatch_ipp(
         // Get-Jobs / Get-Job-Attributes 必须按 printer-uri 限定到本打印机，
         // 否则可跨打印机枚举 job-name / job-originating-user-name。
         OP_GET_JOBS => match &printer {
-            PrinterSel::One(p) => get_jobs(jobs, &req, Some(p), host, auth_user),
-            PrinterSel::All => get_jobs(jobs, &req, None, host, auth_user),
+            PrinterSel::One(p) => get_jobs(jobs, &req, Some(p), host, auth_user, scheme),
+            PrinterSel::All => get_jobs(jobs, &req, None, host, auth_user, scheme),
             PrinterSel::None => err_resp(STATUS_BAD_REQUEST, &req),
         },
         OP_GET_PRINTERS => get_printers(cfg, &req),
@@ -769,7 +798,7 @@ fn dispatch_ipp(
                     None => user.is_empty() || j.user == user,
                 });
                 match job {
-                    Some(j) => job_attributes(&req, j, host),
+                    Some(j) => job_attributes(&req, j, host, scheme),
                     None => {
                         if matches!(printer, PrinterSel::None) {
                             err_resp(STATUS_BAD_REQUEST, &req)
@@ -903,10 +932,36 @@ fn sanitize_host(h: &str) -> Option<&str> {
 
 /// 本地规范打印机 URI：优先用请求的 `Host`（对客户端可达），缺省
 /// `localhost`。绝不直接回显客户端提供的 `printer-uri` 属性。
-fn canonical_printer_uri(p: &Printer, host: Option<&str>) -> String {
+fn canonical_printer_uri(p: &Printer, host: Option<&str>, scheme: &str) -> String {
     match host.and_then(sanitize_host) {
-        Some(h) => format!("ipp://{}{}", h, p.uri_path()),
-        None => format!("ipp://localhost{}", p.uri_path()),
+        Some(h) => format!("{scheme}://{}{}", h, p.uri_path()),
+        None => format!("{scheme}://localhost{}", p.uri_path()),
+    }
+}
+
+/// 本地规范 Web URI（`printer-more-info` / `printer-strings-uri` 用）。
+fn canonical_web_uri(p: &Printer, host: Option<&str>, scheme: &str) -> String {
+    match host.and_then(sanitize_host) {
+        Some(h) => format!("{scheme}://{}{}", h, p.uri_path()),
+        None => format!("{scheme}://localhost{}", p.uri_path()),
+    }
+}
+
+/// TLS 配置存在时用 `ipps`，否则 `ipp`。
+fn uri_scheme(cfg: &Config) -> &'static str {
+    if cfg.tls_cert.is_some() && cfg.tls_key.is_some() {
+        "ipps"
+    } else {
+        "ipp"
+    }
+}
+
+/// TLS 配置存在时用 `https`，否则 `http`。
+fn web_scheme(cfg: &Config) -> &'static str {
+    if cfg.tls_cert.is_some() && cfg.tls_key.is_some() {
+        "https"
+    } else {
+        "http"
     }
 }
 
@@ -924,7 +979,6 @@ fn job_presets(p: &Printer) -> Vec<Vec<CollectionMember>> {
         presets.push(vec![
             CollectionMember::attr("preset-name", TAG_NAME, b"Color".to_vec()),
             CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"color".to_vec()),
-            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
             CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
             CollectionMember::collection("media-col", media_col()),
         ]);
@@ -936,7 +990,6 @@ fn job_presets(p: &Printer) -> Vec<Vec<CollectionMember>> {
         presets.push(vec![
             CollectionMember::attr("preset-name", TAG_NAME, b"Black & White".to_vec()),
             CollectionMember::attr("print-color-mode", TAG_KEYWORD, b"monochrome".to_vec()),
-            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
             CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
             CollectionMember::collection("media-col", media_col()),
         ]);
@@ -950,7 +1003,6 @@ fn job_presets(p: &Printer) -> Vec<Vec<CollectionMember>> {
         presets.push(vec![
             CollectionMember::attr("preset-name", TAG_NAME, b"Default".to_vec()),
             CollectionMember::attr("print-color-mode", TAG_KEYWORD, mode.into_bytes()),
-            CollectionMember::attr("print-quality", TAG_ENUM, 4i32.to_be_bytes().to_vec()),
             CollectionMember::attr("sides", TAG_KEYWORD, b"one-sided".to_vec()),
             CollectionMember::collection("media-col", media_col()),
         ]);
@@ -960,6 +1012,7 @@ fn job_presets(p: &Printer) -> Vec<Vec<CollectionMember>> {
 
 /// 标准的操作属性组（charset / natural-language）。
 /// AirPrint/driverless 打印需要的完整打印机属性集。
+#[allow(clippy::too_many_arguments)]
 fn printer_attributes(
     jobs: &Mutex<JobStore>,
     req: &Request,
@@ -967,19 +1020,26 @@ fn printer_attributes(
     host: Option<&str>,
     prefs: &Arc<Mutex<crate::prefs::Prefs>>,
     auth_user: Option<&str>,
+    scheme: &str,
+    web_scheme: &str,
+    auth_enabled: bool,
+    filter_convs: &[crate::mime::Conv],
 ) -> Vec<u8> {
+    let supported_formats = crate::config::supported_document_formats(filter_convs, p);
     // 不回显客户端提供的 printer-uri（否则可把客户端引导到攻击者 URI）；
     // 用请求的 Host 构造本地规范地址。
-    let canonical_uri = canonical_printer_uri(p, host);
+    let canonical_uri = canonical_printer_uri(p, host, scheme);
     // AirPrint 1.8 §9.2.79：printer-strings-uri 指向打印机本地的 text/strings
-    // 目录，按请求语言返回对应 URI。
+    // 目录，按请求语言返回对应 URI。TLS 部署必须用 https，否则客户端会去连
+    // 明文端口。
     let lang = req
         .get_str("attributes-natural-language")
         .unwrap_or_else(|| "en".to_string());
     let strings_uri = match host.and_then(sanitize_host) {
-        Some(h) => format!("http://{h}/strings/{lang}.strings"),
-        None => format!("http://localhost/strings/{lang}.strings"),
+        Some(h) => format!("{web_scheme}://{h}/strings/{lang}.strings"),
+        None => format!("{web_scheme}://localhost/strings/{lang}.strings"),
     };
+    let more_info = canonical_web_uri(p, host, web_scheme);
     // 按请求用户返回上次成功提交的选项作为默认值，让 iPhone 打印界面
     // 预选上次的选择（iOS 自身不会记住）。
     // 已认证时忽略客户端自报用户，避免读取他人保存的默认选项。
@@ -1072,12 +1132,25 @@ fn printer_attributes(
         )
         .attr(TAG_NATURAL_LANG, "natural-language-configured", b"en");
 
-    // URI 安全
-    r = r.attr(TAG_KEYWORD, "uri-security-supported", b"none").attr(
-        TAG_KEYWORD,
-        "uri-authentication-supported",
-        b"requesting-user-name",
-    );
+    // URI 安全：TLS 部署广播 tls；认证启用时广播 basic，否则用
+    // requesting-user-name（与 Get-Jobs 的用户过滤行为一致）。
+    let uri_security = if scheme == "ipps" { "tls" } else { "none" };
+    let uri_auth = if auth_enabled {
+        "basic"
+    } else {
+        "requesting-user-name"
+    };
+    r = r
+        .attr(
+            TAG_KEYWORD,
+            "uri-security-supported",
+            uri_security.as_bytes(),
+        )
+        .attr(
+            TAG_KEYWORD,
+            "uri-authentication-supported",
+            uri_auth.as_bytes(),
+        );
 
     // 支持的操作（1setOf enum）
     for op in [
@@ -1093,11 +1166,20 @@ fn printer_attributes(
         r = r.enumv("operations-supported", op as i32);
     }
 
-    // 文档格式（按打印机配置；默认内置列表）
-    for f in p.document_formats() {
+    // 文档格式：只广播过滤链真正能转换的格式。广播了不支持的格式会让客户端
+    // 在提交后才收到 0x040A。
+    for f in &supported_formats {
         r = r.attr(TAG_MIME, "document-format-supported", f.as_bytes());
     }
-    let doc_default = p.document_format_default();
+    let configured_default = p.document_format_default();
+    let doc_default = if supported_formats.contains(&configured_default.as_str()) {
+        configured_default
+    } else {
+        supported_formats
+            .first()
+            .map(|s| (*s).to_string())
+            .unwrap_or(configured_default)
+    };
     r = r
         .attr(TAG_MIME, "document-format-default", doc_default.as_bytes())
         .attr(TAG_KEYWORD, "pdl-override-supported", b"attempted");
@@ -1143,17 +1225,10 @@ fn printer_attributes(
         .attr(TAG_KEYWORD, "ipp-versions-supported", b"1.0")
         .attr(TAG_KEYWORD, "ipp-versions-supported", b"1.1")
         .attr(TAG_KEYWORD, "ipp-versions-supported", b"2.0")
-        .attr(
-            TAG_KEYWORD,
-            "ipp-features-supported",
-            b"subscription-object",
-        )
+        // 不广播 subscription-object：本服务没有实现 IPP 订阅/事件通知。
         .attr(TAG_CHARSET, "charset-configured", b"utf-8")
         .boolean("color-supported", p.color_supported())
-        .enumv("print-quality-supported", 3)
-        .enumv("print-quality-supported", 4)
-        .enumv("print-quality-supported", 5)
-        .enumv("print-quality-default", 4)
+        // 不广播 print-quality：JobAttrs 没有解析它，广播了也不会生效。
         .enumv("printer-type", 0x0080_100c)
         .integer("pages-per-minute", 5)
         // 灰度能力（彩色能力在下面按配置追加）。
@@ -1164,7 +1239,7 @@ fn printer_attributes(
         )
         // 预设：iOS/macOS 打印界面的「彩色 / 黑白」选项来自 Presets。
         // 参照 Merlin AirPrint 的预设补丁：
-        // 只有同时带 color/quality/sides/media-col 的「完整」预置才会被广播，
+        // 只有同时带 color/sides/media-col 的「完整」预置才会被广播，
         // iOS 才会把选项页行值显示成 preset-name；缺成员会回退。
         .collection("job-presets-supported", &presets);
 
@@ -1172,15 +1247,8 @@ fn printer_attributes(
         r = r.attr(TAG_KEYWORD, "pwg-raster-document-type-supported", b"srgb_8");
     }
 
-    // 分辨率：crossfeed i32 + feed i32 + unit(3=dpi)
-    let res: [u8; 9] = [
-        0x00, 0x00, 0x01, 0x2c, // 300
-        0x00, 0x00, 0x01, 0x2c, // 300
-        0x03,
-    ];
-    r = r
-        .attr(TAG_RESOLUTION, "printer-resolution-supported", &res)
-        .attr(TAG_RESOLUTION, "printer-resolution-default", &res);
+    // 不广播 printer-resolution：过滤器固定 300dpi，客户端请求其它分辨率
+    // 也不会生效。
 
     // 补齐 iPhone 点名、且真机 栅格服务提供的属性（值对齐 NAS 打印服务）
     r = r
@@ -1206,20 +1274,11 @@ fn printer_attributes(
             "pdf-k-octets-supported",
             &[0, 0, 0, 0, 0x01, 0xc4, 0xcd, 0x54],
         )
-        .attr(TAG_KEYWORD, "media-col-supported", b"media-bottom-margin")
-        .attr(TAG_KEYWORD, "media-col-supported", b"media-left-margin")
-        .attr(TAG_KEYWORD, "media-col-supported", b"media-right-margin")
+        // 只广播 JobAttrs 真正解析的 media-col 成员；margins / output-bin /
+        // print-scaling 目前未实现，广播出去等于承诺了不会生效的选项。
         .attr(TAG_KEYWORD, "media-col-supported", b"media-size")
         .attr(TAG_KEYWORD, "media-col-supported", b"media-source")
-        .attr(TAG_KEYWORD, "media-col-supported", b"media-top-margin")
-        .attr(TAG_KEYWORD, "media-col-supported", b"media-type")
-        .attr(TAG_KEYWORD, "output-bin-supported", b"face-down")
-        .attr(TAG_KEYWORD, "output-bin-default", b"face-down")
-        .attr(TAG_KEYWORD, "print-scaling-supported", b"auto")
-        .attr(TAG_KEYWORD, "print-scaling-supported", b"auto-fit")
-        .attr(TAG_KEYWORD, "print-scaling-supported", b"fill")
-        .attr(TAG_KEYWORD, "print-scaling-supported", b"fit")
-        .attr(TAG_KEYWORD, "print-scaling-supported", b"none");
+        .attr(TAG_KEYWORD, "media-col-supported", b"media-type");
 
     for mt in p.media_types() {
         r = r.attr(TAG_KEYWORD, "media-type-supported", mt.as_bytes());
@@ -1228,7 +1287,7 @@ fn printer_attributes(
     let dns_name = format!("{} @ {}", p.name, crate::dnssd::hostname());
     r = r
         .attr(TAG_NAME, "printer-dns-sd-name", dns_name.as_bytes())
-        .attr(TAG_URI, "printer-more-info", canonical_uri.as_bytes())
+        .attr(TAG_URI, "printer-more-info", more_info.as_bytes())
         .attr(TAG_URI, "printer-strings-uri", strings_uri.as_bytes())
         .attr(
             TAG_NATURAL_LANG,
@@ -1241,9 +1300,12 @@ fn printer_attributes(
             b"zh",
         );
 
-    // AirPrint URF 能力（与真实打印服务相同取值与 keyword 类型，iOS 按此选择栅格化策略）
-    for u in p.urf_supported() {
-        r = r.attr(TAG_KEYWORD, "urf-supported", u.as_bytes());
+    // AirPrint URF 能力：只有过滤链真的支持 image/urf 时才广播，否则
+    // 客户端可能选择 URF 然后在提交时被拒。
+    if supported_formats.contains(&"image/urf") {
+        for u in p.urf_supported() {
+            r = r.attr(TAG_KEYWORD, "urf-supported", u.as_bytes());
+        }
     }
 
     r.finish()
@@ -1359,9 +1421,15 @@ impl JobAttrs {
                 if let Some(size) = col.member("media-size") {
                     let x = size.member("x-dimension").and_then(|m| m.as_i32());
                     let y = size.member("y-dimension").and_then(|m| m.as_i32());
-                    if let (Some(x), Some(y)) = (x, y) {
-                        a.media = media_size_to_media(x, y);
-                    }
+                    // 不支持的尺寸不能静默回退到 A4：把它放进 media，
+                    // 让 validate_for 按 0x040B 拒绝。
+                    a.media = match (x, y) {
+                        (Some(x), Some(y)) => Some(
+                            media_size_to_media(x, y)
+                                .unwrap_or_else(|| format!("unsupported-media-size:{x}x{y}")),
+                        ),
+                        _ => Some("unsupported-media-size".into()),
+                    };
                 }
             }
             if a.media_type.is_none() {
@@ -1624,13 +1692,18 @@ pub(crate) fn submit_job(
     req: &Request,
     body: &[u8],
     prefs: &Arc<Mutex<crate::prefs::Prefs>>,
+    auth_user: Option<&str>,
 ) -> Result<u32, u16> {
     let fmt = req
         .get_str("document-format")
         .unwrap_or_else(|| "application/octet-stream".into());
-    let user = req
-        .get_str("requesting-user-name")
-        .unwrap_or_else(|| "anonymous".into());
+    // 认证启用时以 Basic 身份为准，忽略客户端自报的 requesting-user-name。
+    let user = match auth_user {
+        Some(u) => u.to_string(),
+        None => req
+            .get_str("requesting-user-name")
+            .unwrap_or_else(|| "anonymous".into()),
+    };
     let title = req
         .get_str("job-name")
         .unwrap_or_else(|| "paperline job".into());
@@ -1904,13 +1977,18 @@ pub(crate) fn run_job(
                 Some(b) => {
                     // 大文档输出在临时文件里：后端流式读取，不再整体进内存。
                     let write = match &filtered.out_file {
-                        Some(p) => {
-                            b.write_file_cancelable(p, &job.user, &job.name, Some(cancel.clone()))
-                        }
-                        None => b.write_cancelable(
+                        Some(p) => b.write_file_with_mime(
+                            p,
+                            &job.user,
+                            &job.name,
+                            target,
+                            Some(cancel.clone()),
+                        ),
+                        None => b.write_with_mime(
                             &filtered.data,
                             &job.user,
                             &job.name,
+                            target,
                             Some(cancel.clone()),
                         ),
                     };
@@ -1966,22 +2044,29 @@ pub(crate) fn run_job(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn print_job(
     cfg: &Config,
     jobs: &Mutex<JobStore>,
     req: &Request,
-    p: &Printer,
     body: &[u8],
+    p: &Printer,
     host: Option<&str>,
     prefs: &Arc<Mutex<crate::prefs::Prefs>>,
+    auth_user: Option<&str>,
+    scheme: &str,
 ) -> Vec<u8> {
     let fmt = req
         .get_str("document-format")
         .unwrap_or_else(|| "application/octet-stream".into());
+    let user = auth_user
+        .map(str::to_string)
+        .or_else(|| req.get_str("requesting-user-name"))
+        .unwrap_or_else(|| "anonymous".into());
     eprintln!(
         "  [ipp] Print-Job queue={} user={:?} job-name={:?} fmt={fmt} doc_bytes={}",
         p.name,
-        req.get_str("requesting-user-name"),
+        user,
         req.get_str("job-name"),
         document_data(body).len()
     );
@@ -1989,7 +2074,7 @@ fn print_job(
         .get_str("job-name")
         .unwrap_or_else(|| "paperline job".into());
 
-    let id = match submit_job(cfg, jobs, p, req, body, prefs) {
+    let id = match submit_job(cfg, jobs, p, req, body, prefs, auth_user) {
         Ok(id) => id,
         Err(status) => return err_resp(status, req),
     };
@@ -2003,7 +2088,7 @@ fn print_job(
         .unwrap_or((JobState::Pending, JobState::Pending.reason()));
 
     // job-uri 用本地规范地址，不回显客户端的 printer-uri。
-    let canonical_uri = canonical_printer_uri(p, host);
+    let canonical_uri = canonical_printer_uri(p, host, scheme);
     op_group(req)
         .group(Group::Job)
         .integer("job-id", id as i32)
@@ -2025,6 +2110,11 @@ fn get_printers(cfg: &Config, req: &Request) -> Vec<u8> {
             .group(Group::Printer)
             .attr(TAG_NAME, "printer-name", p.name.as_bytes())
             .text("printer-info", p.info.as_deref().unwrap_or(""))
+            .attr(
+                TAG_URI,
+                "device-uri",
+                p.device_uri.as_deref().unwrap_or("").as_bytes(),
+            )
             .enumv("printer-state", state_enum(&p.state))
             .boolean("printer-is-accepting-jobs", p.accepting);
     }
@@ -2037,6 +2127,7 @@ fn get_jobs(
     p: Option<&Printer>,
     host: Option<&str>,
     auth_user: Option<&str>,
+    scheme: &str,
 ) -> Vec<u8> {
     let which = match req.get_str("which-jobs").as_deref() {
         Some("completed") => WhichJobs::Completed,
@@ -2063,7 +2154,7 @@ fn get_jobs(
             name: j.printer.clone(),
             ..Default::default()
         };
-        let base_uri = canonical_printer_uri(&jp, host);
+        let base_uri = canonical_printer_uri(&jp, host, scheme);
         r = r
             .group(Group::Job)
             .integer("job-id", j.id as i32)
@@ -2080,12 +2171,17 @@ fn get_jobs(
     r.finish()
 }
 
-fn job_attributes(req: &Request, j: &crate::jobs::Job, host: Option<&str>) -> Vec<u8> {
+fn job_attributes(
+    req: &Request,
+    j: &crate::jobs::Job,
+    host: Option<&str>,
+    scheme: &str,
+) -> Vec<u8> {
     let p = Printer {
         name: j.printer.clone(),
         ..Default::default()
     };
-    let base_uri = canonical_printer_uri(&p, host);
+    let base_uri = canonical_printer_uri(&p, host, scheme);
     op_group(req)
         .group(Group::Job)
         .integer("job-id", j.id as i32)
@@ -2102,8 +2198,8 @@ fn job_attributes(req: &Request, j: &crate::jobs::Job, host: Option<&str>) -> Ve
         .finish()
 }
 
-/// 从 IPP 报文中截取属性组之后的文档数据。
-fn document_data(body: &[u8]) -> Vec<u8> {
+/// 从 IPP 报文中截取属性组之后的文档数据（借用，不复制）。
+fn document_data(body: &[u8]) -> &[u8] {
     let mut pos = 8usize;
     loop {
         if pos >= body.len() {
@@ -2128,7 +2224,7 @@ fn document_data(body: &[u8]) -> Vec<u8> {
         let val_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
         pos += 2 + val_len;
     }
-    body[pos.min(body.len())..].to_vec()
+    &body[pos.min(body.len())..]
 }
 
 #[cfg(test)]
@@ -2159,11 +2255,12 @@ mod tests {
             operation: OP_PRINT_JOB,
             request_id: 1,
             attrs,
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         }
     }
 
-    /// 构造「IPP 属性组 + 文档数据」的请求体（`document_data` 的逆操作）。
+    /// 构造「IPP 属性组 + 文档数据」的请求体（`Request::data` 的逆操作）。
     fn ipp_body_with_data(data: &[u8]) -> Vec<u8> {
         let mut b = vec![2, 0];
         b.extend_from_slice(&OP_PRINT_JOB.to_be_bytes());
@@ -2261,6 +2358,27 @@ mod tests {
     }
 
     #[test]
+    fn media_col_unsupported_size_is_rejected() {
+        let media_col = coll(
+            "media-col",
+            vec![coll(
+                "media-size",
+                vec![
+                    attr_i32("x-dimension", 14800),
+                    attr_i32("y-dimension", 21000),
+                ],
+            )],
+        );
+        let req = req_with(vec![media_col]);
+        let attrs = JobAttrs::from_req(&req);
+        let err = attrs.to_options().unwrap_err();
+        assert!(
+            err.contains("不支持的 media") && err.contains("14800x21000"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn media_size_with_i32_min_does_not_panic() {
         // 远程可传 i32::MIN，旧实现 `(a-b).abs()` 会溢出 panic。
         assert_eq!(media_size_to_media(i32::MIN, i32::MIN), None);
@@ -2288,7 +2406,8 @@ mod tests {
             operation: OP_GET_PRINTER_ATTRIBUTES,
             request_id: 1,
             attrs: vec![],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
         let sides_values = |bytes: &[u8]| -> Vec<String> {
             let parsed = Request::parse(bytes).expect("响应应可解析");
@@ -2306,7 +2425,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            sides_values(&printer_attributes(&jobs, &req, &g3800, None, &prefs, None)),
+            sides_values(&printer_attributes(
+                &jobs,
+                &req,
+                &g3800,
+                None,
+                &prefs,
+                None,
+                "ipp",
+                "http",
+                false,
+                &[],
+            )),
             vec!["one-sided".to_string()]
         );
 
@@ -2316,7 +2446,16 @@ mod tests {
             ..Default::default()
         };
         let sides = sides_values(&printer_attributes(
-            &jobs, &req, &duplex, None, &prefs, None,
+            &jobs,
+            &req,
+            &duplex,
+            None,
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
         ));
         assert_eq!(sides.len(), 3, "{sides:?}");
         assert!(sides.iter().any(|s| s == "two-sided-long-edge"));
@@ -2330,7 +2469,8 @@ mod tests {
             operation: OP_GET_PRINTER_ATTRIBUTES,
             request_id: 1,
             attrs: vec![],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
         let values = |bytes: &[u8], name: &str| -> Vec<String> {
             let parsed = Request::parse(bytes).expect("响应应可解析");
@@ -2345,7 +2485,12 @@ mod tests {
         // 非 Canon 的单色 PostScript 打印机：只接受 PDF/PS，只支持 Letter。
         let generic = Printer {
             name: "generic".into(),
-            document_formats: vec!["application/pdf".into(), "application/postscript".into()],
+            document_formats: vec![
+                "application/pdf".into(),
+                "application/postscript".into(),
+                // 过滤链没有 PWG 转换器，不能广播。
+                "image/pwg-raster".into(),
+            ],
             document_format_default: Some("application/postscript".into()),
             color_modes: vec!["monochrome".into()],
             media_sizes: vec!["na_letter_8.5x11in".into()],
@@ -2353,7 +2498,23 @@ mod tests {
             urf_supported: vec!["V1.4".into(), "W8".into()],
             ..Default::default()
         };
-        let bytes = printer_attributes(&jobs, &req, &generic, None, &prefs, None);
+        let convs = vec![
+            crate::mime::Conv {
+                src: "application/pdf".into(),
+                dst: "application/vnd.cups-raster".into(),
+                cost: 100,
+                program: "pdf2raster".into(),
+            },
+            crate::mime::Conv {
+                src: "application/postscript".into(),
+                dst: "application/vnd.cups-raster".into(),
+                cost: 100,
+                program: "pstoraster".into(),
+            },
+        ];
+        let bytes = printer_attributes(
+            &jobs, &req, &generic, None, &prefs, None, "ipp", "http", false, &convs,
+        );
         assert_eq!(
             values(&bytes, "document-format-supported"),
             vec!["application/pdf", "application/postscript"]
@@ -2371,12 +2532,72 @@ mod tests {
             vec!["na_letter_8.5x11in"]
         );
         assert_eq!(values(&bytes, "media-type-supported"), vec!["stationery"]);
-        assert_eq!(values(&bytes, "urf-supported"), vec!["V1.4", "W8"]);
+        // 这条链没有 image/urf 转换器，不能广播 URF 能力。
+        assert!(values(&bytes, "urf-supported").is_empty());
         // 单色打印机只广播 sgray_8，不广播 srgb_8。
         assert_eq!(
             values(&bytes, "pwg-raster-document-type-supported"),
             vec!["sgray_8"]
         );
+    }
+
+    #[test]
+    fn urf_supported_only_when_image_urf_has_a_filter() {
+        let jobs = Mutex::new(JobStore::new());
+        let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
+        let req = Request {
+            operation: OP_GET_PRINTER_ATTRIBUTES,
+            request_id: 1,
+            attrs: vec![],
+            data_start: 0,
+            data_len: 0,
+        };
+        let convs = vec![crate::mime::Conv {
+            src: "image/urf".into(),
+            dst: "application/vnd.cups-raster".into(),
+            cost: 100,
+            program: "urftoraster".into(),
+        }];
+        let values = |bytes: &[u8]| -> Vec<String> {
+            let parsed = Request::parse(bytes).expect("响应应可解析");
+            parsed
+                .attrs
+                .iter()
+                .filter(|a| a.name == "urf-supported")
+                .filter_map(|a| a.as_str())
+                .collect()
+        };
+
+        let with_urf = Printer {
+            name: "urf".into(),
+            document_formats: vec!["image/urf".into()],
+            urf_supported: vec!["W8".into(), "CP1".into()],
+            ..Default::default()
+        };
+        let bytes = printer_attributes(
+            &jobs, &req, &with_urf, None, &prefs, None, "ipp", "http", false, &convs,
+        );
+        assert_eq!(values(&bytes), vec!["W8".to_string(), "CP1".to_string()]);
+
+        let without_urf = Printer {
+            name: "pdf".into(),
+            document_formats: vec!["application/pdf".into()],
+            urf_supported: vec!["W8".into()],
+            ..Default::default()
+        };
+        let bytes = printer_attributes(
+            &jobs,
+            &req,
+            &without_urf,
+            None,
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
+        );
+        assert!(values(&bytes).is_empty());
     }
 
     #[test]
@@ -2432,7 +2653,8 @@ mod tests {
                 "requesting-user-name",
                 user.as_bytes().to_vec(),
             )],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
         let get = |bytes: &[u8], name: &str| -> Option<String> {
             let parsed = Request::parse(bytes).expect("响应应可解析");
@@ -2443,7 +2665,18 @@ mod tests {
                 .and_then(|a| a.as_str())
         };
 
-        let bytes = printer_attributes(&jobs, &mk_req("mobile"), &p, None, &prefs, None);
+        let bytes = printer_attributes(
+            &jobs,
+            &mk_req("mobile"),
+            &p,
+            None,
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
+        );
         assert_eq!(
             get(&bytes, "print-color-mode-default").as_deref(),
             Some("monochrome")
@@ -2465,7 +2698,18 @@ mod tests {
         );
 
         // 没有偏好记录的用户仍使用出厂默认
-        let bytes = printer_attributes(&jobs, &mk_req("nobody"), &p, None, &prefs, None);
+        let bytes = printer_attributes(
+            &jobs,
+            &mk_req("nobody"),
+            &p,
+            None,
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
+        );
         assert_eq!(
             get(&bytes, "print-color-mode-default").as_deref(),
             Some("auto")
@@ -2591,7 +2835,7 @@ mod tests {
         let jobs = std::sync::Mutex::new(JobStore::new());
         let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
         let req = req_with(vec![attr_kw("media", "iso_a3_297x420mm")]);
-        let res = submit_job(&cfg, &jobs, &p, &req, b"data", &prefs);
+        let res = submit_job(&cfg, &jobs, &p, &req, b"data", &prefs, None);
         assert_eq!(res, Err(crate::ipp::STATUS_ATTR_NOT_SUPPORTED));
         assert!(
             jobs_guard(&jobs).list(WhichJobs::All).is_empty(),
@@ -2678,9 +2922,40 @@ mod tests {
         let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
         let req = req_with(vec![]);
         let body = ipp_body_with_data(b"\x89PNG\r\n\x1a\nsame-document");
-        submit_job(&cfg, &jobs, &p, &req, &body, &prefs).expect("首次提交应受理");
-        let err = submit_job(&cfg, &jobs, &p, &req, &body, &prefs).expect_err("重复提交应拒绝");
+        submit_job(&cfg, &jobs, &p, &req, &body, &prefs, None).expect("首次提交应受理");
+        let err =
+            submit_job(&cfg, &jobs, &p, &req, &body, &prefs, None).expect_err("重复提交应拒绝");
         assert_eq!(err, crate::ipp::STATUS_CONFLICT);
+    }
+
+    #[test]
+    fn submit_job_uses_authenticated_user_over_requesting_user() {
+        let (_mock, mut p) = mock_printer();
+        p.filter_target = Some("application/octet-stream".into());
+        let cfg = Config {
+            printers: vec![p.clone()],
+            ..Default::default()
+        };
+        let jobs = std::sync::Mutex::new(JobStore::new());
+        let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
+        let req = req_with(vec![
+            crate::ipp::Attr::new(TAG_NAME, "requesting-user-name", b"attacker".to_vec()),
+            attr_kw("print-color-mode", "monochrome"),
+        ]);
+        let id = submit_job(
+            &cfg,
+            &jobs,
+            &p,
+            &req,
+            &ipp_body_with_data(b"data"),
+            &prefs,
+            Some("alice"),
+        )
+        .expect("应受理");
+        assert_eq!(jobs_guard(&jobs).get(id).unwrap().user, "alice");
+        let ps = prefs.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(ps.get("alice").is_some(), "偏好应记在认证用户名下");
+        assert!(ps.get("attacker").is_none(), "不应写入冒充用户的偏好");
     }
 
     #[test]
@@ -2699,8 +2974,16 @@ mod tests {
             attr_kw("media-type", "semigloss"),
             attr_kw("print-color-mode", "monochrome"),
         ]);
-        let id = submit_job(&cfg, &jobs, &p, &req, &ipp_body_with_data(b"data"), &prefs)
-            .expect("应受理");
+        let id = submit_job(
+            &cfg,
+            &jobs,
+            &p,
+            &req,
+            &ipp_body_with_data(b"data"),
+            &prefs,
+            None,
+        )
+        .expect("应受理");
         let j = jobs_guard(&jobs).get(id).expect("job").clone();
         assert!(j.options.contains("MediaType=semigloss"), "{}", j.options);
         assert!(j.options.contains("ColorModel=Gray"), "{}", j.options);
@@ -2730,7 +3013,16 @@ mod tests {
             attr_i32("copies", 3),
             attr_kw("media", "na_letter_8.5x11in"),
         ]);
-        submit_job(&cfg, &jobs, &p, &req, &ipp_body_with_data(b"data"), &prefs).expect("应受理");
+        submit_job(
+            &cfg,
+            &jobs,
+            &p,
+            &req,
+            &ipp_body_with_data(b"data"),
+            &prefs,
+            None,
+        )
+        .expect("应受理");
 
         let saved = crate::prefs::Prefs::load(&spool);
         let pref = saved.get("mobile").expect("应保存 mobile 的偏好");
@@ -3133,6 +3425,7 @@ mod tests {
             Some("127.0.0.1:1631"),
             &prefs,
             None,
+            false,
         );
         assert_eq!(ipp_resp_status(&resp), crate::ipp::STATUS_CONFLICT);
         assert_eq!(
@@ -3154,9 +3447,95 @@ mod tests {
             Some("127.0.0.1:1631"),
             &prefs,
             None,
+            false,
         );
         assert_eq!(ipp_resp_status(&resp), crate::ipp::STATUS_OK);
         assert_eq!(jobs_guard(&jobs).get(id).unwrap().state, JobState::Canceled);
+    }
+
+    #[test]
+    fn cancel_job_requires_authenticated_owner() {
+        let cfg = Config {
+            printers: vec![Printer {
+                name: "p1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let jobs = Mutex::new(JobStore::new());
+        let id = jobs_guard(&jobs).submit(
+            "p1".into(),
+            "alice".into(),
+            "t".into(),
+            "image/png".into(),
+            b"x".to_vec(),
+            String::new(),
+            1,
+        );
+        let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
+        let extra = crate::ipp::encode_attr(
+            crate::ipp::TAG_INTEGER,
+            "job-id",
+            &(id as i32).to_be_bytes(),
+        );
+        let body = ipp_request(
+            crate::ipp::OP_CANCEL_JOB,
+            "ipp://127.0.0.1:1631/printers/p1",
+            &extra,
+        );
+        // 已认证但不是作业所有者 → 拒绝。
+        let (_, resp) = dispatch_ipp(
+            &cfg,
+            &jobs,
+            "/printers/p1",
+            &body,
+            Some("127.0.0.1:1631"),
+            &prefs,
+            Some("bob"),
+            false,
+        );
+        assert_eq!(ipp_resp_status(&resp), crate::ipp::STATUS_CONFLICT);
+        assert_eq!(jobs_guard(&jobs).get(id).unwrap().state, JobState::Pending);
+        // 作业所有者 → 成功。
+        let (_, resp) = dispatch_ipp(
+            &cfg,
+            &jobs,
+            "/printers/p1",
+            &body,
+            Some("127.0.0.1:1631"),
+            &prefs,
+            Some("alice"),
+            false,
+        );
+        assert_eq!(ipp_resp_status(&resp), crate::ipp::STATUS_OK);
+        assert_eq!(jobs_guard(&jobs).get(id).unwrap().state, JobState::Canceled);
+    }
+
+    #[test]
+    fn get_printers_includes_device_uri() {
+        let cfg = Config {
+            printers: vec![Printer {
+                name: "p1".into(),
+                device_uri: Some("bjnp://192.0.2.10:8611".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let req = Request {
+            operation: OP_GET_PRINTERS,
+            request_id: 1,
+            attrs: vec![],
+            data_start: 0,
+            data_len: 0,
+        };
+        let bytes = get_printers(&cfg, &req);
+        let parsed = Request::parse(&bytes).expect("响应应可解析");
+        let device = parsed
+            .attrs
+            .iter()
+            .find(|a| a.name == "device-uri")
+            .and_then(|a| a.as_str());
+        assert_eq!(device.as_deref(), Some("bjnp://192.0.2.10:8611"));
     }
 
     #[test]
@@ -3184,6 +3563,7 @@ mod tests {
             Some("127.0.0.1:1631"),
             &prefs,
             None,
+            false,
         );
         assert_eq!(
             ipp_resp_status(&resp),
@@ -3235,6 +3615,7 @@ mod tests {
             Some("127.0.0.1:1631"),
             &prefs,
             None,
+            false,
         );
         let parsed = Request::parse(&resp).expect("响应应可解析");
         let names: Vec<String> = parsed
@@ -3289,6 +3670,7 @@ mod tests {
             Some("127.0.0.1:1631"),
             &prefs,
             None,
+            false,
         );
         let parsed = Request::parse(&resp).expect("响应应可解析");
         let names: Vec<String> = parsed
@@ -3325,13 +3707,14 @@ mod tests {
             operation: OP_GET_JOBS,
             request_id: 1,
             attrs: vec![],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
         let p = Printer {
             name: "p1".into(),
             ..Default::default()
         };
-        let bytes = get_jobs(&jobs, &req, Some(&p), None, None);
+        let bytes = get_jobs(&jobs, &req, Some(&p), None, None, "ipp");
         let parsed = Request::parse(&bytes).expect("响应应可解析");
         let names: Vec<String> = parsed
             .attrs
@@ -3358,9 +3741,21 @@ mod tests {
                 "printer-uri",
                 b"ipp://evil.example/printers/x".to_vec(),
             )],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
-        let bytes = printer_attributes(&jobs, &req, &p, None, &prefs, None);
+        let bytes = printer_attributes(
+            &jobs,
+            &req,
+            &p,
+            None,
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
+        );
         let parsed = Request::parse(&bytes).expect("响应应可解析");
         let supported: Vec<String> = parsed
             .attrs
@@ -3393,10 +3788,22 @@ mod tests {
             operation: OP_GET_PRINTER_ATTRIBUTES,
             request_id: 1,
             attrs: vec![],
-            data: vec![],
+            data_start: 0,
+            data_len: 0,
         };
         let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
-        let bytes = printer_attributes(&jobs, &req, &p, Some("192.0.2.98:1631"), &prefs, None);
+        let bytes = printer_attributes(
+            &jobs,
+            &req,
+            &p,
+            Some("192.0.2.98:1631"),
+            &prefs,
+            None,
+            "ipp",
+            "http",
+            false,
+            &[],
+        );
         let parsed = Request::parse(&bytes).expect("响应应可解析");
         let supported: Vec<String> = parsed
             .attrs
@@ -3408,6 +3815,61 @@ mod tests {
             supported,
             vec!["ipp://192.0.2.98:1631/printers/canon".to_string()],
             "用请求 Host 构造，客户端后续可达"
+        );
+    }
+
+    #[test]
+    fn printer_attributes_tls_uses_ipps_and_https() {
+        let jobs = Mutex::new(JobStore::new());
+        let p = Printer {
+            name: "canon".into(),
+            ..Default::default()
+        };
+        let req = Request {
+            operation: OP_GET_PRINTER_ATTRIBUTES,
+            request_id: 1,
+            attrs: vec![],
+            data_start: 0,
+            data_len: 0,
+        };
+        let prefs = Arc::new(Mutex::new(crate::prefs::Prefs::default()));
+        let bytes = printer_attributes(
+            &jobs,
+            &req,
+            &p,
+            Some("nas.local:1631"),
+            &prefs,
+            None,
+            "ipps",
+            "https",
+            true,
+            &[],
+        );
+        let parsed = Request::parse(&bytes).expect("响应应可解析");
+        let value = |name: &str| -> Vec<String> {
+            parsed
+                .attrs
+                .iter()
+                .filter(|a| a.name == name)
+                .filter_map(|a| a.as_str())
+                .collect()
+        };
+        assert_eq!(
+            value("printer-uri-supported"),
+            vec!["ipps://nas.local:1631/printers/canon".to_string()]
+        );
+        assert_eq!(value("uri-security-supported"), vec!["tls".to_string()]);
+        assert_eq!(
+            value("uri-authentication-supported"),
+            vec!["basic".to_string()]
+        );
+        assert_eq!(
+            value("printer-more-info"),
+            vec!["https://nas.local:1631/printers/canon".to_string()]
+        );
+        assert_eq!(
+            value("printer-strings-uri"),
+            vec!["https://nas.local:1631/strings/en.strings".to_string()]
         );
     }
 }

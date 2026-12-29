@@ -441,8 +441,15 @@ impl JobStore {
             .iter()
             .filter(|j| match which {
                 WhichJobs::All => true,
-                WhichJobs::Completed => j.state == JobState::Completed,
-                WhichJobs::NotCompleted => j.state != JobState::Completed,
+                // RFC 8011：completed 包含 completed/canceled/aborted。
+                WhichJobs::Completed => matches!(
+                    j.state,
+                    JobState::Completed | JobState::Canceled | JobState::Aborted
+                ),
+                // not-completed 只包含 pending/processing/holding。
+                WhichJobs::NotCompleted => {
+                    matches!(j.state, JobState::Pending | JobState::Processing)
+                }
             })
             .cloned()
             .collect()
@@ -454,8 +461,14 @@ impl JobStore {
             .iter()
             .filter(|j| match which {
                 WhichJobs::All => true,
-                WhichJobs::Completed => j.state == JobState::Completed,
-                WhichJobs::NotCompleted => j.state != JobState::Completed,
+                // 与 list() 保持一致：completed 包含三种终态。
+                WhichJobs::Completed => matches!(
+                    j.state,
+                    JobState::Completed | JobState::Canceled | JobState::Aborted
+                ),
+                WhichJobs::NotCompleted => {
+                    matches!(j.state, JobState::Pending | JobState::Processing)
+                }
             })
             .map(JobMeta::from)
             .collect()
@@ -487,8 +500,11 @@ impl JobStore {
         {
             job.finished = Some(SystemTime::now());
         }
-        if state == JobState::Completed || state == JobState::Aborted {
-            // 文档已处理完，释放内存（磁盘上仍留有 spool 副本）。
+        if matches!(
+            state,
+            JobState::Completed | JobState::Aborted | JobState::Canceled
+        ) {
+            // 文档已处理完/不再需要，释放内存（磁盘上仍留有 spool 副本）。
             job.data.clear();
         }
         self.jobs[idx] = job.clone();
@@ -540,6 +556,8 @@ impl JobStore {
                 if j.finished.is_none() {
                     j.finished = Some(SystemTime::now());
                 }
+                // 文档已落盘，取消后不再需要驻留内存。
+                j.data.clear();
                 let job = j.clone();
                 if let Some(s) = &self.store {
                     // 写整张票（含 JobEndTime），否则取消的作业重启后没有
@@ -570,6 +588,8 @@ impl JobStore {
                 self.jobs[idx].state = JobState::Aborted;
                 self.jobs[idx].finished = Some(SystemTime::now());
                 self.jobs[idx].last_error = Some("printer removed".into());
+                // 不会再执行，释放内存中的文档副本。
+                self.jobs[idx].data.clear();
                 let job = self.jobs[idx].clone();
                 self.persist(&job);
             }
@@ -706,5 +726,95 @@ mod tests {
         // 旧执行线程随后又报完成，不应覆盖终态
         s.set_completed(id);
         assert_eq!(s.get(id).unwrap().state, JobState::Aborted);
+    }
+
+    #[test]
+    fn which_jobs_completed_includes_all_terminal_states() {
+        let mut s = store();
+        let completed = s.submit(
+            "p".into(),
+            "u".into(),
+            "completed".into(),
+            "image/png".into(),
+            b"a".to_vec(),
+            String::new(),
+            1,
+        );
+        let aborted = s.submit(
+            "p".into(),
+            "u".into(),
+            "aborted".into(),
+            "image/png".into(),
+            b"b".to_vec(),
+            String::new(),
+            1,
+        );
+        let canceled = s.submit(
+            "p".into(),
+            "u".into(),
+            "canceled".into(),
+            "image/png".into(),
+            b"c".to_vec(),
+            String::new(),
+            1,
+        );
+        s.set_completed(completed);
+        s.set_state(aborted, JobState::Aborted, Some("fail".into()));
+        assert!(s.cancel(canceled));
+
+        let done = s.list_meta(WhichJobs::Completed);
+        assert_eq!(done.len(), 3, "completed 应包含 completed/canceled/aborted");
+        assert!(s.list_meta(WhichJobs::NotCompleted).is_empty());
+
+        let pending = s.submit(
+            "p".into(),
+            "u".into(),
+            "pending".into(),
+            "image/png".into(),
+            b"d".to_vec(),
+            String::new(),
+            1,
+        );
+        assert_eq!(s.list_meta(WhichJobs::Completed).len(), 3);
+        let not_done = s.list_meta(WhichJobs::NotCompleted);
+        assert_eq!(not_done.len(), 1);
+        assert_eq!(not_done[0].id, pending);
+    }
+
+    #[test]
+    fn cancel_releases_document_data() {
+        let mut s = store();
+        let id = s.submit(
+            "p".into(),
+            "u".into(),
+            "t".into(),
+            "image/png".into(),
+            vec![7u8; 4096],
+            String::new(),
+            1,
+        );
+        assert!(s.cancel(id));
+        assert!(
+            s.get(id).unwrap().data.is_empty(),
+            "取消后应释放内存中的文档副本"
+        );
+    }
+
+    #[test]
+    fn abort_orphan_pending_releases_document_data() {
+        let mut s = store();
+        let id = s.submit(
+            "removed".into(),
+            "u".into(),
+            "t".into(),
+            "image/png".into(),
+            vec![7u8; 4096],
+            String::new(),
+            1,
+        );
+        s.abort_orphan_pending(&["kept".into()]);
+        let job = s.get(id).unwrap();
+        assert_eq!(job.state, JobState::Aborted);
+        assert!(job.data.is_empty(), "孤儿作业应释放内存中的文档副本");
     }
 }

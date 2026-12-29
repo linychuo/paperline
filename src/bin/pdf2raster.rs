@@ -91,10 +91,13 @@ fn main() {
                 std::process::exit(1);
             }
         };
-        // 按目标宽度渲染（pdfium 保持纵横比）
-        let bmp = match p.render_with_config(
-            &pdfium_render::prelude::PdfRenderConfig::new().set_target_width(area_w as i32),
-        ) {
+        // 按目标宽度渲染（pdfium 保持纵横比），同时限制最大像素尺寸：
+        // 恶意 PDF 可以声明极端长宽比，避免渲染出超大位图。
+        let render_config = pdfium_render::prelude::PdfRenderConfig::new()
+            .set_target_width(area_w as i32)
+            .set_maximum_width(area_w as i32)
+            .set_maximum_height(area_h as i32);
+        let bmp = match p.render_with_config(&render_config) {
             Ok(b) => b,
             Err(e) => {
                 eprintln!("pdf2raster: 第 {} 页渲染失败：{e:?}", i + 1);

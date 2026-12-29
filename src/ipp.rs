@@ -135,8 +135,11 @@ pub struct Request {
     pub operation: u16,
     pub request_id: u32,
     pub attrs: Vec<Attr>,
-    /// 属性组之后的文档数据。
-    pub data: Vec<u8>,
+    /// 文档数据在原始 body 中的起始偏移。`Request` 不拥有 body，
+    /// 避免为 64MB 级文档再复制一份。
+    pub data_start: usize,
+    /// 文档数据长度。
+    pub data_len: usize,
 }
 
 impl Request {
@@ -153,13 +156,21 @@ impl Request {
         if parse_attrs(body, &mut pos, &mut attrs, 0, &mut count)? != ParseEnd::GroupEnd {
             return None;
         }
-        let data = body.get(pos..)?.to_vec();
+        let data_start = pos;
+        let data_len = body.len().saturating_sub(data_start);
         Some(Request {
             operation,
             request_id,
             attrs,
-            data,
+            data_start,
+            data_len,
         })
+    }
+
+    /// 文档数据在原始 body 中的切片（不复制）。
+    pub fn data<'a>(&self, body: &'a [u8]) -> &'a [u8] {
+        body.get(self.data_start..self.data_start.saturating_add(self.data_len))
+            .unwrap_or(&[])
     }
 
     pub fn get(&self, name: &str) -> Option<&Attr> {

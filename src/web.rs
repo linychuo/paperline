@@ -192,7 +192,7 @@ pub fn handle(
     let lang = detect_lang(headers);
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
-            let html = render_index(cfg, jobs, lang);
+            let html = render_index(cfg, jobs, lang, auth_user);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("POST", "/print") => {
@@ -214,7 +214,7 @@ pub fn handle(
             let Some(boundary) = boundary else {
                 return Some((400, "text/plain", b"missing multipart boundary".to_vec()));
             };
-            let fields = parse_multipart(body, &boundary);
+            let mut fields = parse_multipart(body, &boundary);
             let printer = fields
                 .iter()
                 .find(|f| f.name == "printer")
@@ -238,9 +238,11 @@ pub fn handle(
                 .map(|f| String::from_utf8_lossy(&f.data).into_owned())
                 .and_then(|s| s.trim().parse::<u32>().ok())
                 .unwrap_or(1);
+            // 取出文件字段并 move 出数据，避免 64MB 上传再 clone 一份。
             let file = fields
                 .iter()
-                .find(|f| f.name == "file" && !f.data.is_empty());
+                .position(|f| f.name == "file" && !f.data.is_empty())
+                .map(|idx| fields.remove(idx));
             let result = match (cfg.printers.iter().find(|p| p.name == printer), file) {
                 (Some(p), Some(f)) => {
                     let attrs = crate::server::JobAttrs {
@@ -259,7 +261,7 @@ pub fn handle(
                                 Lang::Zh => format!("选项不支持：{e}"),
                                 Lang::En => format!("Unsupported options: {e}"),
                             };
-                            let html = render_index_with_flash(cfg, jobs, &msg, lang);
+                            let html = render_index_with_flash(cfg, jobs, &msg, lang, auth_user);
                             return Some((200, "text/html; charset=utf-8", html.into_bytes()));
                         }
                     };
@@ -275,7 +277,7 @@ pub fn handle(
                         web_user,
                         &format!("{title}{copies_note}"),
                         &fmt,
-                        f.data.clone(),
+                        f.data,
                         copies,
                         options,
                     );
@@ -314,7 +316,7 @@ pub fn handle(
                 (_, None) => pick(lang, "缺少文件", "missing file").to_string(),
             };
             // 结果提示 + 回首页
-            let html = render_index_with_flash(cfg, jobs, &result, lang);
+            let html = render_index_with_flash(cfg, jobs, &result, lang, auth_user);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("POST", "/cancel") => {
@@ -361,7 +363,7 @@ pub fn handle(
                 }
                 None => pick(lang, "缺少 job-id", "missing job-id").to_string(),
             };
-            let html = render_index_with_flash(cfg, jobs, &msg, lang);
+            let html = render_index_with_flash(cfg, jobs, &msg, lang, auth_user);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         ("GET", _) if path.starts_with("/strings/") => {
@@ -387,7 +389,7 @@ pub fn handle(
                 .strip_prefix("/printers/")
                 .unwrap_or("")
                 .trim_end_matches('/');
-            let html = render_printer(cfg, jobs, name, lang);
+            let html = render_printer(cfg, jobs, name, lang, auth_user);
             Some((200, "text/html; charset=utf-8", html.into_bytes()))
         }
         _ => None,
@@ -395,7 +397,13 @@ pub fn handle(
 }
 
 /// 打印机详情页（AirPrint 的 adminurl 指向 `/printers/<name>`）。
-fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str, lang: Lang) -> String {
+fn render_printer(
+    cfg: &Config,
+    jobs: &Mutex<JobStore>,
+    name: &str,
+    lang: Lang,
+    auth_user: Option<&str>,
+) -> String {
     let head = format!(
         "<!DOCTYPE html><html lang=\"{}\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -445,7 +453,11 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str, lang: Lang) 
 
     // 只取元数据：列表页不需要文档数据，避免把队列里的大文档整份克隆。
     let jobs_guard = jobs.lock().unwrap_or_else(|e| e.into_inner());
-    let all = jobs_guard.list_meta(crate::jobs::WhichJobs::All);
+    let all: Vec<_> = jobs_guard
+        .list_meta(crate::jobs::WhichJobs::All)
+        .into_iter()
+        .filter(|j| auth_user.map(|u| j.user == u).unwrap_or(true))
+        .collect();
     let mut rows = String::new();
     for j in all.iter().rev().filter(|j| j.printer == name) {
         let secs = j
@@ -521,8 +533,13 @@ fn render_printer(cfg: &Config, jobs: &Mutex<JobStore>, name: &str, lang: Lang) 
     )
 }
 
-fn render_index(cfg: &Config, jobs: &Mutex<JobStore>, lang: Lang) -> String {
-    render_index_with_flash(cfg, jobs, "", lang)
+fn render_index(
+    cfg: &Config,
+    jobs: &Mutex<JobStore>,
+    lang: Lang,
+    auth_user: Option<&str>,
+) -> String {
+    render_index_with_flash(cfg, jobs, "", lang, auth_user)
 }
 
 /// 页面模板与样式（编译期嵌入，运行时零外部文件依赖）。
@@ -547,13 +564,24 @@ fn render_index_with_flash(
     jobs: &Mutex<JobStore>,
     flash: &str,
     lang: Lang,
+    auth_user: Option<&str>,
 ) -> String {
     // 只取元数据：列表页不需要文档数据，避免把队列里的大文档整份克隆。
     let jobs_guard = jobs.lock().unwrap_or_else(|e| e.into_inner());
-    let all = jobs_guard.list_meta(crate::jobs::WhichJobs::All);
+    let all: Vec<_> = jobs_guard
+        .list_meta(crate::jobs::WhichJobs::All)
+        .into_iter()
+        .filter(|j| auth_user.map(|u| j.user == u).unwrap_or(true))
+        .collect();
+    // 只有排队/打印中才算未完成；失败/取消是终态，不应计入 Pending。
     let pending = all
         .iter()
-        .filter(|j| j.state != crate::jobs::JobState::Completed)
+        .filter(|j| {
+            matches!(
+                j.state,
+                crate::jobs::JobState::Pending | crate::jobs::JobState::Processing
+            )
+        })
         .count();
 
     // 提示条
@@ -578,7 +606,13 @@ fn render_index_with_flash(
     for p in &cfg.printers {
         let q = all
             .iter()
-            .filter(|j| j.printer == p.name && j.state != crate::jobs::JobState::Completed)
+            .filter(|j| {
+                j.printer == p.name
+                    && matches!(
+                        j.state,
+                        crate::jobs::JobState::Pending | crate::jobs::JobState::Processing
+                    )
+            })
             .count();
         printer_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>",
@@ -890,7 +924,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_index(&cfg, &jobs, Lang::Zh);
+        let html = render_index(&cfg, &jobs, Lang::Zh, None);
         assert!(html.contains("office"));
         assert!(html.contains("暂无作业"));
         assert!(html.contains("multipart/form-data"));
@@ -920,7 +954,7 @@ mod tests {
             crate::jobs::JobState::Aborted,
             Some("bjnp 发送失败：connection closed".into()),
         );
-        let html = render_index(&cfg, &jobs, Lang::Zh);
+        let html = render_index(&cfg, &jobs, Lang::Zh, None);
         assert!(html.contains("<th>原因</th>"), "表头应有原因列");
         assert!(html.contains("<th>耗时</th>"), "表头应有耗时列");
         assert!(html.contains("<th>大小</th>"), "表头应有大小列");
@@ -932,6 +966,45 @@ mod tests {
         assert!(html.contains("查看原因"));
         assert!(html.contains("data-epoch="), "时间应带 data-epoch");
         assert!(html.contains("toLocaleString"), "应有本地时区脚本");
+    }
+
+    #[test]
+    fn index_filters_jobs_by_authenticated_user() {
+        let cfg = Config {
+            printers: vec![crate::config::Printer {
+                name: "office".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let jobs = Mutex::new(JobStore::new());
+        let mut store = jobs.lock().unwrap_or_else(|e| e.into_inner());
+        store.submit(
+            "office".into(),
+            "alice".into(),
+            "alice-job".into(),
+            "application/pdf".into(),
+            b"a".to_vec(),
+            String::new(),
+            1,
+        );
+        store.submit(
+            "office".into(),
+            "bob".into(),
+            "bob-job".into(),
+            "application/pdf".into(),
+            b"b".to_vec(),
+            String::new(),
+            1,
+        );
+        drop(store);
+
+        let html = render_index(&cfg, &jobs, Lang::Zh, Some("alice"));
+        assert!(html.contains("alice-job"));
+        assert!(!html.contains("bob-job"), "认证用户不应看到他人的作业名");
+
+        let html = render_index(&cfg, &jobs, Lang::Zh, None);
+        assert!(html.contains("alice-job") && html.contains("bob-job"));
     }
 
     #[test]
@@ -982,7 +1055,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_index_with_flash(&cfg, &jobs, "{{job_rows}}", Lang::Zh);
+        let html = render_index_with_flash(&cfg, &jobs, "{{job_rows}}", Lang::Zh, None);
         assert!(
             html.contains("{{job_rows}}"),
             "flash 里的占位符不应被二次替换: {}",
@@ -1001,7 +1074,7 @@ mod tests {
             ..Default::default()
         };
         let jobs = Mutex::new(JobStore::new());
-        let html = render_printer(&cfg, &jobs, "office", Lang::Zh);
+        let html = render_printer(&cfg, &jobs, "office", Lang::Zh, None);
         assert!(!html.contains("<script>alert"), "状态未转义: {html}");
         assert!(html.contains("&lt;script&gt;"));
     }
